@@ -1,0 +1,46 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Local data / runtime
+data/
+cache/
+port.txt
+.runtime*/
+*.log
+*.miora
+.cookies*.txt
+.env
+.env.*
+*.local
+
+# Build outputs
+build/
+dist/
+dist-*/
+release-artifacts/
+*.spec.bak
+.pyinstaller-work/
+.pyi-work/
+.runtime-pkg*/
+.runtime-[a-z]*/
+*.exe
+*.msi
+
+# Project-internal notes (kept locally, not published)
+.workbuddy/
+
+# Editor / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,66 @@
+name: Bug Report
+description: 报告程序缺陷或异常行为
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！提交前请先搜索已有 Issue，并**确认日志与截图中不包含 AppID/AppSecret、openid、账号 UID 等敏感信息**。
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: 问题描述
+      description: 发生了什么？你期望发生什么？
+      placeholder: 例如：执行 `/今日统计` 后返回了「数据源暂不可用」...
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 复现步骤
+      description: 请按顺序描述如何复现
+      placeholder: |
+        1. 启动 MaaPetit 0.2.6
+        2. 运行 `launcher.py daemon`
+        3. 发送指令 ...
+    validations:
+      required: true
+  - type: input
+    id: bot-version
+    attributes:
+      label: 机器人版本
+      placeholder: 例如 v1.0.11（`launcher.py --version` 或控制台页面）
+    validations:
+      required: true
+  - type: input
+    id: host-version
+    attributes:
+      label: MaaPetit 版本
+      placeholder: 例如 0.2.6
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: 运行环境
+      placeholder: Windows 11 x64 / Python 3.13 / 安装包或源码运行
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 相关日志或诊断
+      description: 可附上 `launcher.py doctor` 输出、`%LOCALAPPDATA%\MaaPetitQQBot\data\logs` 中的脱敏日志片段
+      render: text
+    validations:
+      required: false
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 确认事项
+      options:
+        - label: 我已搜索过现有 Issue，确认不是重复问题
+          required: true
+        - label: 我已移除日志、截图中的凭据与个人敏感信息
+          required: true

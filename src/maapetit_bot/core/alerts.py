@@ -1,0 +1,605 @@
+"""告警引擎：异常停止、连续失败、宿主退出、静默、日报（PRD FR-4）。
+
+去重（10 分钟同类一次）与免打扰（默认 01:00–05:40 仅放行失败/宿主退出）都在这里。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from collections import deque
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Awaitable, Callable
+
+from .. import util
+from ..render import cards, fishing_card
+from ..sources import EventStream, HistoryIndex, PerfSource
+from ..sources.events import Event, action_label, parse_radiant_catch
+from .state import LiveState
+from dataclasses import replace
+
+Sender = Callable[[str, list[bytes] | None], Awaitable[bool | None]]
+
+
+def _session_key(action: str, started_at: datetime | None) -> str:
+    return f"{action}:{started_at.isoformat() if started_at else ''}"
+
+
+def _quiet(cfg, now: datetime) -> bool:
+    return util.in_range(now, util.parse_hhmm(cfg.alerts.quiet_start, now.time()),
+                         util.parse_hhmm(cfg.alerts.quiet_end, now.time()))
+
+
+@dataclass
+class AlertRecord:
+    at: datetime
+    kind: str
+    text: str
+    sent: bool = False
+    status: str = "已排队"
+    detail: str = ""
+    intent: str = ""
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "at": self.at.strftime("%Y-%m-%d %H:%M:%S"),
+            "kind": self.kind,
+            "text": self.text,
+            "sent": self.sent,
+            "status": self.status,
+            "detail": self.detail,
+            "session": self.intent,
+        }
+
+
+class AlertEngine:
+    def __init__(
+        self,
+        state: LiveState,
+        events: EventStream,
+        perf: PerfSource,
+        history: HistoryIndex,
+        config_provider: Callable[[], object],
+        send: Sender | None = None,
+        shots=None,
+        config_store=None,
+        daily_sender: Callable[..., Awaitable[bool]] | None = None,
+        round_reply: Callable | None = None,
+    ) -> None:
+        self.state = state
+        self.events = events
+        self.perf = perf
+        self.history = history
+        self.config = config_provider
+        self.send = send
+        self.shots = shots
+        self.config_store = config_store
+        self._dedupe: dict[str, float] = {}
+        self._host_alive_prev: bool | None = None
+        self._host_exit_at: datetime | None = None
+        self._last_daily = self.config().daily_report_sent_on
+        self._retry_day = ""
+        self._retry_at = 0.0
+        self._retry_delay = 30
+        self._daily_parts: set[tuple[str, str, int]] = set()
+        self._daily_account = ''
+        self.daily_sender = daily_sender
+        self.round_reply = round_reply
+        self._daily_payload: tuple[str, list[bytes] | None] | None = None
+        self._daily_quiet = False
+        self._persist_warning = ""
+        self._daily_busy = False
+        self._last_silent_ping: dict[str, float] = {}
+        self._last_streak_check = 0.0
+        # 连续失败告警：记录每个任务「上次告警时看过的最后一条记录」，避免重复推送、避免在任务已停止后继续推送
+        self._streak_marker: dict[str, float] = {}
+        self._last_periodic = 0.0
+        self._periodic_clock: datetime | None = None
+        self._periodic_key = ""
+        self._session_seen: str = ""
+        self._status_push_attempts: deque[str] = deque(maxlen=128)
+        self._start_event: Event | None = None
+        self.history_records: deque[AlertRecord] = deque(maxlen=50)
+        self.enabled = True
+        self.suppressed = 0
+        self._mute_until = 0.0
+
+    # -- 事件入口
+    async def handle_new_events(self, events: list[Event]) -> None:
+        if not self.enabled:
+            return
+        cfg = self.config()
+        for event in events:
+            label = self._label(event.action)
+            previous = self._start_event
+            if event.kind in ("session_end", "failure", "stopping") and previous and previous.action == event.action:
+                self._start_event = None
+                self._session_seen = ""
+            if event.kind == "session_start":
+                from .state import task_category
+                if task_category(event.action) != 'fishing':
+                    continue
+                key = _session_key(event.action, event.at)
+                if previous and previous.pid == event.pid and key == self._session_seen and 0 <= (event.at - previous.at).total_seconds() <= 30:
+                    if cfg.alerts.periodic_on_start:
+                        self._suppress("status_start", label, "去重")
+                    continue
+                self._start_event = event
+                self._session_seen = key
+                self._periodic_key = _session_key(event.action, event.at)
+                self._last_periodic = time.monotonic()
+                if cfg.alerts.periodic_on_start:
+                    await self._send_status("status_start", f"{event.pid}:{key}")
+                continue
+            if event.kind == "radiant":
+                # 焕彩个体：即时单独通知，不受静默时段与去重限制（稀有事件）
+                name, cast = parse_radiant_catch(event.message)
+                if name:
+                    await self._send(
+                        cards.alert_radiant(name, cast),
+                        None,
+                        kind="radiant",
+                        key=f"radiant:{event.message[:40]}",
+                        critical=True,
+                    )
+                continue
+            if event.kind == "failure" or event.severity == "critical":
+                if not cfg.alerts.task_stopped:
+                    continue
+                key = f"stop:{event.action}"
+                text = cards.alert_stopped(event, label, self.state.snapshot())
+                await self._send(text, None, kind="stopped", key=key, critical=True)
+                continue
+            if event.kind == "session_end":
+                # 任务正常结束：清掉该任务的失败计数标记
+                self._streak_marker.pop(event.action, None)
+            if event.kind == "session_end" and cfg.alerts.notify_completion:
+                record = _session_from_event(event, previous, self.history.ledger)
+                if not record.started_at:
+                    record.started_at = next((r.started_at for r in reversed(self.events.sessions)
+                                              if r.action == event.action and r.ended_at == event.at
+                                              and r.started_at and r.started_at < event.at), None)
+                if record and not record.abnormal:
+                    await self._send(
+                        cards.alert_completion(record),
+                        None,
+                        kind="completion",
+                        key=f"done:{event.action}",
+                        critical=False,
+                    )
+
+    # -- 周期检查（宿主存活 / 连续失败 / 静默 / 日报）
+    async def _tick_periodic(self, snap):
+        now = time.monotonic()
+        cfg = self.config()
+        key = _session_key(snap.current.action, snap.current.started_at)
+        sample = getattr(snap, 'at', None) or util.now_local()
+        if self._periodic_key != key:
+            self._periodic_key = key
+            self._last_periodic = now
+        self._periodic_clock = sample
+        if not cfg.alerts.periodic_enabled:
+            return
+        if not self.enabled or _quiet(cfg, util.now_local()):
+            return
+        if now - self._last_periodic < max(1, cfg.alerts.periodic_minutes) * 60:
+            return
+        self._last_periodic = now
+        # 仅对同一次到期去重，不阻止同一会话的后续周期。
+        await self._send_status('status_periodic', f'{key}:{now}')
+
+    async def tick(self) -> None:
+        if not self.enabled:
+            if time.monotonic() >= self._mute_until:
+                self.enabled = True
+            else:
+                return
+        cfg = self.config()
+        snap = self.state.snapshot()
+        now = util.now_local()
+        if cfg.daily_report_sent_on == now.date().isoformat():
+            self._last_daily = cfg.daily_report_sent_on
+
+        if self._host_alive_prev is None:
+            self._host_alive_prev = snap.host_alive
+        elif self._host_alive_prev and not snap.host_alive:
+            if cfg.alerts.host_exit:
+                last = self.events.last_event()
+                minutes = None
+                if last:
+                    minutes = max(0.0, (now - last.at).total_seconds() / 60)
+                await self._send(
+                    cards.alert_host_exit(last, minutes),
+                    None,
+                    kind="host_exit",
+                    key="host_exit",
+                    critical=True,
+                )
+                self._host_exit_at = now
+        elif not self._host_alive_prev and snap.host_alive:
+            self._host_alive_prev = True
+            self._host_exit_at = None
+        self._host_alive_prev = snap.host_alive
+        monotonic_now = time.monotonic()
+        if not snap.host_alive:
+            self._start_event = None
+            self._session_seen = ""
+        elif snap.current:
+            await self._tick_periodic(snap)
+
+        # 连续失败（30s 一次即可）
+        if cfg.alerts.failure_streak and monotonic_now - self._last_streak_check > 30:
+            self._last_streak_check = monotonic_now
+            # 只有「当前正在跑」的任务才谈连续失败：手动结束后不再复查
+            running_action = snap.current.action if snap.current else ""
+            for task in snap.tasks:
+                action = _action_for_label(task.label)
+                if not running_action or action != running_action:
+                    continue
+                streaks = self.perf.failure_streak(action)
+                if streaks < cfg.alerts.streak_threshold:
+                    continue
+                last = self.perf.last_record(action)
+                marker = last.ended_at.timestamp() if last else 0.0
+                # 同一批失败记录只推一次；有新失败才再推
+                if self._streak_marker.get(action) == marker:
+                    continue
+                self._streak_marker[action] = marker
+                record = next((r for r in reversed(self.events.sessions) if r.abnormal), None)
+                await self._send(
+                    cards.alert_streak(task.label, streaks, _trim_reason(record.reason if record else "")),
+                    None,
+                    kind="streak",
+                    key=f"streak:{action}",
+                    critical=False,
+                )
+
+        # 静默任务
+        if cfg.alerts.silent_task and snap.current:
+            silent_minutes = (now - snap.current.last_event_at).total_seconds() / 60
+            if silent_minutes >= cfg.alerts.silent_minutes:
+                key = f"silent:{snap.current.action}"
+                last_sent = self._last_silent_ping.get(key, 0)
+                if monotonic_now - last_sent > cfg.alerts.silent_minutes * 60:
+                    self._last_silent_ping[key] = monotonic_now
+                    await self._send(
+                        cards.alert_silent(snap.current_label, int(silent_minutes)),
+                        None,
+                        kind="silent",
+                        key=key,
+                        critical=False,
+                    )
+
+        await self._tick_daily()
+
+    async def _tick_daily(self) -> None:
+        cfg = self.config()
+        now = util.now_local()
+        today = now.date().isoformat()
+        target = util.parse_hhmm(cfg.ui.report_time, now.time().replace(hour=6, minute=0, second=0, microsecond=0))
+        if (self._daily_busy or not self.enabled or not cfg.alerts.daily_report
+                or now.time() < target or today in (self._last_daily, cfg.daily_report_sent_on)):
+            return
+        if today != self._retry_day:
+            self._retry_day = today
+            self._retry_at, self._retry_delay = 0.0, 30
+            self._daily_parts.clear()
+            self._daily_payload = None
+            self._daily_quiet = False
+        if _quiet(cfg, now):
+            if not self._daily_quiet:
+                self._suppress("daily", "日报将在免打扰结束后补发", "静默抑制")
+                self._daily_quiet = True
+            return
+        self._daily_quiet = False
+        if time.monotonic() < self._retry_at:
+            return
+        self._daily_busy = True
+        try:
+            sent = await self._send_daily()
+        except Exception as exc:
+            self.history_records.append(AlertRecord(now, "daily", "日报生成失败", status="发送失败", detail=type(exc).__name__))
+            sent = False
+        finally:
+            self._daily_busy = False
+        if not sent:
+            self._retry_at = time.monotonic() + self._retry_delay
+            self._retry_delay = min(1800, self._retry_delay * 2)
+            return
+        self._last_daily = today
+        self._daily_payload = None
+        self._daily_parts.clear()
+        self._daily_account = ''
+        self._retry_at = 0.0
+        self._persist_warning = ""
+        if self.config_store is not None:
+            try:
+                self.config_store.update(daily_report_sent_on=today)
+            except Exception:
+                self._persist_warning = "；日期保存失败，重启后可能重复"
+
+    def daily_status(self) -> str:
+        cfg = self.config()
+        if not cfg.alerts.daily_report:
+            return "已关闭"
+        wait = max(0, int(self._retry_at - time.monotonic()))
+        detail = f"本机 {cfg.ui.report_time} · 最近成功 {self._last_daily or '未记录'}"
+        if self._daily_quiet:
+            detail += " · 等待免打扰结束"
+        elif wait:
+            detail += f" · {wait} 秒后重试"
+        return detail + self._persist_warning
+
+    def _suppress(self, kind, text, reason):
+        self.suppressed += 1
+        self.history_records.append(AlertRecord(util.now_local(), kind, text, status=reason))
+
+    async def _send_status(self, kind: str, session_key: str, dedupe_key: str = '') -> bool:
+        cfg = self.config()
+        snap = self.state.snapshot()
+        if not self.enabled:
+            return False
+        if _quiet(cfg, util.now_local()):
+            self._suppress(kind, cards.status_card(snap), '静默抑制')
+            return False
+        text = cards.status_card(snap)
+        clock = util.now_local()
+        if _quiet(cfg, clock):
+            self._suppress(kind, text, "静默抑制")
+            return False
+        images = None
+        detail = "截图已关闭"
+        if cfg.ui.screenshot_enabled and cfg.alerts.status_screenshot:
+            detail = "截图服务不可用"
+            if self.shots is not None:
+                try:
+                    shot = await self.shots.capture()
+                    if shot.ok and shot.jpeg and getattr(shot, 'source', 'screen') == 'screen':
+                        images = [shot.jpeg]
+                        detail = f"全屏 · {getattr(shot, 'captured_at', '')}"
+                    else:
+                        detail = getattr(shot, 'reason', '') or '无实时画面'
+                except Exception as exc:
+                    detail = f"截图失败：{type(exc).__name__}"
+        cfg = self.config()
+        if not self.enabled or not (cfg.alerts.periodic_on_start if kind == 'status_start' else cfg.alerts.periodic_enabled):
+            return False
+        if not cfg.ui.screenshot_enabled or not cfg.alerts.status_screenshot:
+            images, detail = None, '截图已关闭'
+        if kind == 'status_periodic' and self.round_reply:
+            frame = images[0] if images else None
+            try:
+                reply = await asyncio.to_thread(self.round_reply, frame)
+                cfg = self.config()
+                if not self.enabled or not cfg.alerts.periodic_enabled:
+                    return False
+                if frame and not (cfg.ui.screenshot_enabled and cfg.alerts.status_screenshot):
+                    reply = await asyncio.to_thread(self.round_reply, None)
+                    detail = '截图已关闭'
+                text, images = reply.text, reply.images or None
+                detail = ('本轮统计图 · ' if images else '本轮文字 · ') + detail
+            except Exception as exc:
+                images = None
+                detail = f'本轮图生成失败，回退文字 · {type(exc).__name__}'
+        key = dedupe_key or f'{kind}:{session_key}'
+        sent = await self._send(text, images, kind, key, False, detail, snapshot=snap,
+                                session_key=f'{kind}:{session_key}')
+        if kind == 'status_periodic' and not sent and images:
+            return await self._send(text, None, kind, f'{key}:fallback', False,
+                                    f'{detail} · 附件未送达，改发文字', snapshot=snap,
+                                    session_key=f'{kind}:{session_key}:fallback')
+        return sent
+
+    async def _send_daily(self) -> bool:
+        """早上推送「昨日」钓鱼数据与长图（06:00 统计日口径，与 /昨日统计 同源）。"""
+        day = util.stat_day() - timedelta(days=1)
+        raw = self.history.ledger.doc()
+        if self._daily_payload is not None and self._daily_parts:
+            account = self.history.ledger.stats(raw=raw).account if raw else ''
+            if self._daily_account != account or util.stat_day() != day + timedelta(days=1):
+                # 不向新账号或新统计日重发旧的图文分段。
+                self._daily_parts.clear()
+                self._daily_payload = None
+                self._daily_account = ''
+            else:
+                return await self._send(*self._daily_payload, "daily", f"daily:{day}", False)
+        if raw is None:
+            self.history_records.append(AlertRecord(util.now_local(), 'daily', '日报暂缓', status='发送失败', detail='账本暂不可用'))
+            return False
+        stat = self.history.fishing_day(day, raw=raw)
+        if stat.issue:
+            self.history_records.append(AlertRecord(util.now_local(), "daily", "日报暂缓", status="发送失败", detail=stat.issue))
+            return False
+        prev = self.history.fishing_day(day - timedelta(days=1), raw=raw)
+        if prev.issue:
+            return False
+        text = cards.daily_fishing_text(stat, prev if prev.sessions else None, title="日报")
+        images: list[bytes] = []
+        if stat.sessions:
+            from ..sources.ledger import LedgerFish
+
+            ledger = getattr(self.history, "ledger", None)
+            profit = (
+                ledger.estimate(
+                    [LedgerFish(k, int(v.get("count") or 0), str(v.get("rarity") or ""))
+                     for k, v in stat.fish.items()],
+                    max(stat.minutes, 0.1),
+                )
+                if ledger is not None
+                else None
+            )
+            images.append(
+                fishing_card.render_fishing_day(
+                    stat,
+                    self.history.fishing_series(5, end=day, raw=raw),
+                    ledger.stats(raw=raw),
+                    prev if prev.sessions else None,
+                    title="昨日钓鱼统计",
+                    profit=profit,
+                )
+            )
+        self._daily_payload = (text, images or None)
+        self._daily_account = self.history.ledger.stats(raw=raw).account
+        return await self._send(text, images or None, "daily", f"daily:{day}", False)
+
+    # -- 发送与去重
+    async def _send(
+        self,
+        text: str,
+        images: list[bytes] | None,
+        kind: str,
+        key: str,
+        critical: bool,
+        detail: str = "",
+        sender=None,
+        snapshot=None,
+        session_key: str = "",
+    ) -> bool:
+        cfg = self.config()
+        now = util.now_local()
+        if not self.enabled and kind != 'test':
+            self._suppress(kind, text, '静默抑制')
+            return False
+        if not critical and _quiet(cfg, now):
+            self._suppress(kind, text, '静默抑制')
+            return False
+        if kind == 'status_periodic' and key in self._status_push_attempts:
+            return False
+        if kind == 'status_periodic':
+            self._status_push_attempts.append(key)
+        cutoff = time.monotonic() - max(1, cfg.alerts.dedupe_minutes) * 60
+        self._dedupe = {k: v for k, v in self._dedupe.items() if v > cutoff}
+        if key in self._dedupe:
+            self._suppress(kind, text, '去重')
+            return False
+        if kind == 'stopped' and self.shots is not None and cfg.ui.screenshot_enabled:
+            try:
+                shot = await asyncio.wait_for(self.shots.capture(fresh=True), timeout=5)
+                if shot.ok and shot.source == 'screen' and shot.jpeg and self.config().ui.screenshot_enabled:
+                    images = [shot.jpeg]
+            except Exception as exc:
+                detail = f'截图失败：{type(exc).__name__}'
+        record = AlertRecord(now, kind, text, detail=detail, intent=session_key)
+        if session_key and kind in ('status_start', 'status_periodic'):
+            record = self._claim_status(record, text, detail) if session_key not in self._dedupe else None
+            if record is None:
+                return False
+        else:
+            self.history_records.append(record)
+        try:
+            if kind == "daily" and self.daily_sender:
+                record.sent = bool(await self.daily_sender(text, images, delivered=self._daily_parts))
+            elif sender is not None:
+                record.sent = bool(await sender(text, images))
+            elif self.send:
+                record.sent = await self.send(text, images) is not False
+        except Exception as exc:
+            record.detail = f"{detail} {type(exc).__name__}: {exc}".strip()[:180]
+        record.status = "发送成功" if record.sent else "发送失败"
+        if record not in self.history_records:
+            self.history_records.append(record)
+        if record.sent:
+            self._dedupe[key] = time.monotonic()
+        elif not record.detail:
+            record.detail = "未确认送达，请检查白名单、QQ 通道及日志"
+        return record.sent
+
+    def _claim_status(self, record, text, detail):
+        session = (record.kind, record.intent)
+        previous = next((r for r in reversed(self.history_records)
+                         if (r.kind, r.intent) == session and r.status in ('已排队', '发送成功')), None)
+        if previous and previous.status == '已排队':
+            self._suppress(record.kind, text, '去重')
+            return None
+        if previous:
+            for index, item in enumerate(self.history_records):
+                if item is previous:
+                    record.sent = True
+                    record.status = '发送成功'
+                    self.history_records[index] = record
+                    break
+            self._suppress(record.kind, text, '去重')
+            return None
+        self.history_records.append(record)
+        return record
+
+    async def send_test(self) -> bool:
+        """经 QQ 实际通道发送；日报使用原批量通道，其余使用普通发送器。"""
+        sender = self.daily_sender or self.send
+        if sender is None:
+            return False
+        text = '🔔 测试告警：如果你在 QQ 收到这条，说明推送通道正常。'
+        try:
+            ok = bool(await sender(text, None))
+        except Exception as exc:
+            self.history_records.append(AlertRecord(util.now_local(), 'test', text, status='发送失败', detail=type(exc).__name__))
+            return False
+        self.history_records.append(AlertRecord(util.now_local(), 'test', text, sent=ok,
+                                                status='发送成功' if ok else '发送失败',
+                                                detail='推送通道实测' if ok else '未确认送达，请检查白名单和 QQ 连接'))
+        return ok
+
+    def _label(self, action: str) -> str:
+        host = self.state.hostcfg.load()
+        return action_label(action, host.labels if host else None)
+
+    # -- 测试/控制台
+    def recent(self) -> list[dict[str, object]]:
+        return [r.as_dict() for r in reversed(self.history_records)]
+
+
+    def mute(self, seconds: int = 1800) -> None:
+        self.enabled = False
+        self._mute_until = time.monotonic() + seconds
+
+    def unmute(self) -> None:
+        self.enabled = True
+
+
+def _trim_reason(text: str) -> str:
+    """把失败现场 JSON 压成一句人话。"""
+    if not text:
+        return ""
+    raw = text.strip()
+    if raw.startswith("{"):
+        try:
+            import json
+
+            data = json.loads(raw)
+            reason = str(data.get("reason") or data.get("detail") or "").strip()
+            if reason:
+                return reason[:80]
+        except (ValueError, TypeError):
+            pass
+    raw = raw.replace("失败现场：", "").strip()
+    return raw[:80]
+
+
+def _session_from_event(event: Event, previous=None, ledger=None):
+    from ..sources.events import parse_session_summary
+    from .state import task_category
+
+    start, end = None, event.at
+    if previous and previous.action == event.action and previous.pid == event.pid and previous.at < end:
+        start = previous.at
+    if ledger and task_category(event.action) == 'fishing':
+        session = ledger.last_session()
+        aliases = {'MaaPetit_FishingBazaarBridge': 'MaaPetit_BazaarBridgeFishing',
+                   'MaaPetit_BazaarFishing': 'MaaPetit_BazaarBridgeFishing'}
+        action = aliases.get(event.action, event.action)
+        if (session and session.started_at and session.ended_at
+                and action in ('MaaPetit_Fishing', session.action)
+                and abs(session.ended_at.timestamp() - end.timestamp()) <= 30
+                and (not start or session.ended_at.timestamp() > start.timestamp())):
+            start, end = session.started_at, session.ended_at
+    return parse_session_summary(event.action, event.message, end, start)
+
+
+def _action_for_label(label: str) -> str:
+    from ..sources.events import ACTION_LABELS
+
+    for action, text in ACTION_LABELS.items():
+        if text == label:
+            return action
+    return label

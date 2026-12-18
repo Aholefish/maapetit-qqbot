@@ -1,0 +1,6 @@
+pillow>=10.0
+psutil>=5.9
+fastapi>=0.110
+uvicorn[standard]>=0.27
+pystray>=0.19
+qq-botpy>=1.2.1
