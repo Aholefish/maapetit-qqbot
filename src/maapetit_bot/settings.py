@@ -171,6 +171,9 @@ class AlertConfig:
     daily_report: bool = True
     notify_completion: bool = False
     dedupe_minutes: int = 10
+    radiant_use_host_screenshot: bool = True
+    radiant_screenshot_wait_ms: int = 3000
+    radiant_screenshot_dir: str = ''
     quiet_start: str = "01:00"
     quiet_end: str = "05:40"
     silent_minutes: int = 30
@@ -198,6 +201,7 @@ class UiConfig:
     theme: str = "light"
     remote_start_enabled: bool = False
     remote_start_hotkey: str = "Ctrl+Alt+F10"
+    update_channel: str = 'auto'
 
 
 @dataclass
@@ -254,6 +258,9 @@ class Config:
                 "daily_report": self.alerts.daily_report,
                 "notify_completion": self.alerts.notify_completion,
                 "dedupe_minutes": self.alerts.dedupe_minutes,
+                'radiant_use_host_screenshot': self.alerts.radiant_use_host_screenshot,
+                'radiant_screenshot_wait_ms': self.alerts.radiant_screenshot_wait_ms,
+                'radiant_screenshot_dir': self.alerts.radiant_screenshot_dir,
                 "quiet_start": self.alerts.quiet_start,
                 "quiet_end": self.alerts.quiet_end,
                 "silent_minutes": self.alerts.silent_minutes,
@@ -273,6 +280,7 @@ class Config:
                 "tray_follow_host": self.ui.tray_follow_host,
                 "autostart": self.ui.autostart,
                 "theme": self.ui.theme,
+                "update_channel": self.ui.update_channel,
                 "remote_start_enabled": self.ui.remote_start_enabled,
                 "remote_start_hotkey": self.ui.remote_start_hotkey,
             },

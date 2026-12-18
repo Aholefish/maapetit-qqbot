@@ -22,6 +22,7 @@ INTENTS = (
     "tasks",
     "report",
     "help",
+    "harvest_shore", "harvest_insect",
     "remote_start",
     "detail",
     "stop",
@@ -434,6 +435,8 @@ _PRIORITY = [
 
 # 控制台「指令说明」用：指令 → (作用, 主说法)
 COMMAND_DOCS: list[tuple[str, str, str]] = [
+    ('harvest_shore', '消息中包含“赶海”即可查询赶海总账长图', '赶海'),
+    ('harvest_insect', '消息中包含“捕虫”即可查询捕虫总账长图', '捕虫'),
     ("status", "查当前任务、已跑时长、本轮渔获与累计概况", "状态"),
     ("stats", "全部钓鱼数据：累计上鱼、品质分布、渔获统计（带图）", "统计"),
     ("fishing_daily", "今日钓鱼数据：场次、分模式、渔获统计（带图）", "今日统计"),
@@ -513,7 +516,15 @@ for _intent, _phrases in ALIASES.items():
 
 def route(text: str) -> Route:
     raw = text or ""
+    command = raw.strip().replace('／', '/')
+    harvest = re.search(r'赶海|捕虫', raw)
+    if harvest:
+        keyword = harvest.group()
+        intent = 'harvest_shore' if keyword == '赶海' else 'harvest_insect'
+        return Route(intent, 1.0, matched=keyword, raw=raw)
     norm = normalize(raw)
+    if any(word in norm for word in ('赶海', '捕虫', '抓虫')) or command in ('/收获', '/收获统计'):
+        return Route('help', 0.0, matched='未命中', raw=raw)
     if not norm:
         return Route("help", 0.0, matched="空消息", raw=raw)
 

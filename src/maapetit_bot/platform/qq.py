@@ -285,6 +285,10 @@ class QQService:
                     if self.on_pair(openid):
                         self.log.info("一次性配对成功，openid=%s 已加入白名单", openid)
                         self._clear_pending(openid)
+                        from ..core.router import route
+                        if route(content).intent.startswith('harvest_'):
+                            await self._dispatch(openid, content, message)
+                            return
                         await self._reply(message, "✅ 已完成配对授权，正在处理这条消息…", msg_seq=1)
                         await self._dispatch(openid, content, message, seq_start=2)
                 return
@@ -297,7 +301,11 @@ class QQService:
         task = asyncio.create_task(self.handle_text(content, openid))
         seq = seq_start
         try:
-            reply = await asyncio.wait_for(asyncio.shield(task), timeout=8)
+            from ..core.router import route
+            if route(content).intent.startswith('harvest_'):
+                reply = await task  # Image-only commands must not emit a progress message.
+            else:
+                reply = await asyncio.wait_for(asyncio.shield(task), timeout=8)
         except asyncio.TimeoutError:
             seq = 1
             await self._reply(message, "⏳ 处理中…", msg_seq=seq)
@@ -308,7 +316,7 @@ class QQService:
             return
         text = getattr(reply, "text", str(reply))
         images = list(getattr(reply, "images", []) or [])
-        parts, _ = chunk_text(text)
+        parts = chunk_text(text)[0] if text else []
         for part in parts:
             seq += 1
             await self._reply(message, part, msg_seq=seq)
@@ -358,7 +366,7 @@ class QQService:
 
     # -- 主动推送
     async def broadcast(self, text: str, images: list[bytes] | None = None, *,
-                        delivered: set[tuple[str, str, int]] | None = None) -> bool:
+                        delivered: set[tuple[str, str, int]] | None = None, radiant=False) -> bool:
         cfg = self.config()
         targets = [item[7:] for item in cfg.whitelist if item.lower().startswith("openid:")]
         targets += list(self._openids_seen)
@@ -383,10 +391,20 @@ class QQService:
                     key = (openid, "image", index)
                     if key in done:
                         continue
-                    if await self._upload_and_send(openid, image, caption=""):
-                        done.add(key)
-                    else:
+                    if radiant:
+                        # Text has already reached this recipient. Never resend it for a failed image.
+                        try:
+                            ok = await self._upload_and_send(openid, image, radiant=True)
+                        except Exception as exc:
+                            self.log.warning('焕彩附件异常：%s', type(exc).__name__)
+                            ok = False
+                        if not ok:
+                            self.log.warning('焕彩附件失败，已降级为纯文字')
+                            continue
+                    elif not await self._upload_and_send(openid, image, caption=''):
                         success = False
+                        continue
+                    done.add(key)
         return success
 
     async def _active_send(self, openid: str, content: str, seq: int) -> bool:
@@ -431,8 +449,13 @@ class QQService:
         )
 
     async def _upload_and_send(
-        self, openid: str, jpeg: bytes, caption: str = "", msg_id: str = "", msg_seq: int = 2
+        self, openid: str, jpeg: bytes, caption: str = "", msg_id: str = "", msg_seq: int = 2, *, radiant=False
     ) -> bool:
+        from ..sources.radiant_shots import LIMIT, as_jpeg
+        retry = radiant and jpeg.startswith(b'\x89PNG')
+        if retry and len(jpeg) > LIMIT:
+            jpeg = await asyncio.to_thread(as_jpeg, jpeg)
+            retry = False
         token = await self._tokens.get() if self._tokens else ""
         if not token or aiohttp is None:
             self.log.info("无 token，图片未发送（本地 mock 输出）")
@@ -451,13 +474,16 @@ class QQService:
                 async with session.post(API_BASE + f"/v2/users/{openid}/files", json=payload, headers=headers) as resp:
                     body = await resp.text()
                     if resp.status >= 300:
-                        self.log.warning("QQ 图片上传失败 %s：%s", resp.status, body[:200])
-                        return False
-                    data = json.loads(body or "{}")
-                    file_info = str(data.get("file_info") or "")
+                        self.log.warning('QQ 图片上传失败 %s', resp.status)
+                    else:
+                        data = json.loads(body or '{}')
+                        file_info = str(data.get('file_info') or '')
         except Exception as exc:
             self.log.warning("QQ 图片上传异常：%s", exc)
             return False
+        if not file_info and retry:
+            converted = await asyncio.to_thread(as_jpeg, jpeg)
+            return await self._upload_and_send(openid, converted, caption, msg_id, msg_seq)
         if not file_info:
             self.log.warning("QQ 图片上传未返回 file_info")
             return False
@@ -529,7 +555,7 @@ class MockQQService(QQService):
         super().__init__(config_provider, handle_text, logger, mock=True)
         self.sent: list[str] = []
 
-    async def broadcast(self, text: str, images: list[bytes] | None = None, *, delivered=None) -> bool:
+    async def broadcast(self, text: str, images: list[bytes] | None = None, *, delivered=None, radiant=False) -> bool:
         self.sent.append(text)
         return False
 

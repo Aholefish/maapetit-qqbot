@@ -66,6 +66,7 @@ class AlertEngine:
         config_store=None,
         daily_sender: Callable[..., Awaitable[bool]] | None = None,
         round_reply: Callable | None = None,
+        radiant_sender: Callable | None = None,
     ) -> None:
         self.state = state
         self.events = events
@@ -73,6 +74,9 @@ class AlertEngine:
         self.history = history
         self.config = config_provider
         self.send = send
+        from ..sources.radiant_shots import RadiantScreenshotLocator
+        self.radiant_locator = RadiantScreenshotLocator()
+        self._radiant_lock = asyncio.Lock()
         self.shots = shots
         self.config_store = config_store
         self._dedupe: dict[str, float] = {}
@@ -86,6 +90,8 @@ class AlertEngine:
         self._daily_account = ''
         self.daily_sender = daily_sender
         self.round_reply = round_reply
+        self.radiant_sender = radiant_sender
+        self._radiant_parts = {}
         self._daily_payload: tuple[str, list[bytes] | None] | None = None
         self._daily_quiet = False
         self._persist_warning = ""
@@ -133,16 +139,12 @@ class AlertEngine:
                     await self._send_status("status_start", f"{event.pid}:{key}")
                 continue
             if event.kind == "radiant":
-                # 焕彩个体：即时单独通知，不受静默时段与去重限制（稀有事件）
                 name, cast = parse_radiant_catch(event.message)
                 if name:
-                    await self._send(
-                        cards.alert_radiant(name, cast),
-                        None,
-                        kind="radiant",
-                        key=f"radiant:{event.message[:40]}",
-                        critical=True,
-                    )
+                    async with self._radiant_lock:
+                        await self._send(cards.alert_radiant(name, cast), None, kind='radiant',
+                                         key=f'radiant:{event.message[:40]}', critical=True,
+                                         radiant_event=event)
                 continue
             if event.kind == "failure" or event.severity == "critical":
                 if not cfg.alerts.task_stopped:
@@ -455,6 +457,7 @@ class AlertEngine:
         sender=None,
         snapshot=None,
         session_key: str = "",
+        radiant_event: Event | None = None,
     ) -> bool:
         cfg = self.config()
         now = util.now_local()
@@ -473,13 +476,29 @@ class AlertEngine:
         if key in self._dedupe:
             self._suppress(kind, text, '去重')
             return False
-        if kind == 'stopped' and self.shots is not None and cfg.ui.screenshot_enabled:
+        if radiant_event is not None:
+            detail = '纯文字'
+            if cfg.alerts.radiant_use_host_screenshot:
+                try:
+                    png = await self.radiant_locator.locate(self.events, radiant_event, cfg.alerts)
+                    if png:
+                        images, detail = [png], '宿主截图'
+                    else:
+                        detail = '纯文字：宿主截图不可用'
+                except Exception as exc:
+                    detail = f'纯文字：宿主截图失败 {type(exc).__name__}'
+        fallback = radiant_event is not None and not images
+        if (kind == 'stopped' or fallback) and self.shots is not None and self.config().ui.screenshot_enabled:
             try:
                 shot = await asyncio.wait_for(self.shots.capture(fresh=True), timeout=5)
                 if shot.ok and shot.source == 'screen' and shot.jpeg and self.config().ui.screenshot_enabled:
                     images = [shot.jpeg]
+                    if fallback:
+                        detail = '全屏回退'
+                elif fallback:
+                    detail = '纯文字：全屏不可用'
             except Exception as exc:
-                detail = f'截图失败：{type(exc).__name__}'
+                detail = ('纯文字：' if fallback else '') + f'截图失败：{type(exc).__name__}'
         record = AlertRecord(now, kind, text, detail=detail, intent=session_key)
         if session_key and kind in ('status_start', 'status_periodic'):
             record = self._claim_status(record, text, detail) if session_key not in self._dedupe else None
@@ -490,10 +509,26 @@ class AlertEngine:
         try:
             if kind == "daily" and self.daily_sender:
                 record.sent = bool(await self.daily_sender(text, images, delivered=self._daily_parts))
+            elif radiant_event is not None and self.radiant_sender:
+                self._radiant_parts = {k: v for k, v in self._radiant_parts.items() if v[0] > cutoff}
+                _, done = self._radiant_parts.setdefault(key, (time.monotonic(), set()))
+                record.sent = await self.radiant_sender(text, images, delivered=done, radiant=True)
+                if not record.sent and images and done:
+                    record.sent = await self.radiant_sender(text, None, delivered=done, radiant=True)
+                if record.sent:
+                    self._radiant_parts.pop(key, None)
             elif sender is not None:
                 record.sent = bool(await sender(text, images))
             elif self.send:
-                record.sent = await self.send(text, images) is not False
+                try:
+                    record.sent = await self.send(text, images) is not False
+                except Exception:
+                    if not (radiant_event and images):
+                        raise
+                    record.sent = False
+                if radiant_event and images and not record.sent:
+                    record.detail = '纯文字：附件发送失败'
+                    record.sent = await self.send(text, None) is not False
         except Exception as exc:
             record.detail = f"{detail} {type(exc).__name__}: {exc}".strip()[:180]
         record.status = "发送成功" if record.sent else "发送失败"

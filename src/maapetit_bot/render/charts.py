@@ -58,13 +58,14 @@ def _header():
 
 
 class Card:
-    def __init__(self, title, subtitle):
+    def __init__(self, title, subtitle, badge='钓鱼统计'):
+        self.badge = badge
         self.im = Image.new('RGB', (WIDTH, 1024), BG)
         self.draw = ImageDraw.Draw(self.im)
         self.im.paste(_header())
         self.y = 207
         self.text(124, 62, 'MaaPetit', 28, FG, True)
-        self.text(1025, 63, '钓鱼统计', 24, MUTED, anchor='rm')
+        self.text(1025, 63, self.badge, 24, MUTED, anchor='rm')
         self.text(48, 148, title, 48, FG, True, width=410)
         self.text(1026, 155, subtitle, 25, MUTED, anchor='rm', width=550)
 
@@ -157,7 +158,7 @@ class Card:
         self.im.paste(frame, (68, y+86))
 
     def finish(self):
-        self.text(48, self.y+20, 'MaaPetit  /  钓鱼统计', 23, MUTED)
+        self.text(48, self.y+20, 'MaaPetit  /  '+self.badge, 23, MUTED)
         self.text(1032, self.y+20, f'生成于 {datetime.now():%m-%d %H:%M}', 23, MUTED, anchor='rm')
         out = io.BytesIO()
         self.im.crop((0, 0, WIDTH, self.y+68)).save(out, 'PNG')

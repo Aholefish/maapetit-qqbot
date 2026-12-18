@@ -180,6 +180,11 @@ def classify(action: str, message: str) -> tuple[str, str]:
     return "info", "progress"
 
 
+def radiant_filename(message: str) -> str:
+    match = re.search(r'已保存焕彩截图[：:]\s*([^/\\:*?"<>|\r\n]+\.png)\s*$', message, re.I)
+    return match[1] if match and '..' not in match[1] else ''
+
+
 def parse_radiant_catch(message: str) -> tuple[str, int | None]:
     """从单条事件里识别「钓到焕彩个体」。返回 (鱼名, 竿次)。
 

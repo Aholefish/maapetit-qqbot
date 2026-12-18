@@ -86,7 +86,18 @@ class CommandEngine:
             return self._reply(conv_id, Reply(cards.NOT_UNDERSTOOD, intent="help", confidence=0.0), routed.matched)
 
         try:
-            if routed.intent == "remote_start":
+            if routed.intent in ('harvest_shore', 'harvest_insect'):
+                from ..sources.harvest import HarvestError, read_totals
+                from ..render.harvest_card import render_harvest
+                kind = routed.intent.removeprefix('harvest_')
+                try:
+                    totals = await asyncio.to_thread(read_totals, self.history.ledger, kind)
+                    reply = Reply('', images=[await asyncio.to_thread(render_harvest, kind, totals)])
+                except HarvestError as exc:
+                    reply = Reply(str(exc))
+                except Exception:
+                    reply = Reply('收获账本暂不可用：图片生成失败')
+            elif routed.intent == "remote_start":
                 if text.strip() not in ('启动', '/启动'):
                     reply = Reply('请单独发送 /启动，不接受带参数或模糊的启动请求。')
                 else:
@@ -388,6 +399,8 @@ class CommandEngine:
                 "images": 0,
                 "hit": False,
             }
+        if routed.intent.startswith('harvest_'):
+            return {'route': routed.as_dict(), 'reply': f'（图片指令：实际仅返回{routed.matched}总账长图）', 'images': 1, 'hit': True}
         try:
             snap = self.state.snapshot()
             if routed.intent == "status":

@@ -16,5 +16,6 @@ if (Test-Path "requirements-dev.txt") {
 
 Write-Host "构建 one-folder 安装目录…"
 & .\.venv\Scripts\pyinstaller.exe packaging\MaaPetitBot.spec --noconfirm --clean
+if ($LASTEXITCODE -ne 0) { throw '打包失败，请检查当前版本更新日志与构建输出。' }
 Write-Host "产物：dist\MaaPetitBot\（含 MaaPetitBotCore.exe / MaaPetitBotDaemon.exe）"
 Write-Host "下一步：用 Inno Setup 编译 installer\MaaPetitQQBot.iss"

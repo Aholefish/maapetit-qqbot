@@ -4,3 +4,4 @@ fastapi>=0.110
 uvicorn[standard]>=0.27
 pystray>=0.19
 qq-botpy>=1.2.1
+aiohttp>=3.8

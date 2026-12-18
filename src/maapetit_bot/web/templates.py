@@ -106,6 +106,7 @@ CONSOLE_HTML = """<!DOCTYPE html>
     <small>系统</small>
     <button data-tab="settings">助手设置</button>
     <button data-tab="diag">运行诊断</button>
+    <button data-tab="updates">版本更新<span id="update-dot" hidden style="color:var(--accent);margin-left:6px">●</span></button>
   </nav>
   <div class="side-end"><a href="/wizard">初始化向导 ↗</a><div class="sub">v__VERSION__ · 仅本机访问</div></div>
 </aside>
@@ -238,6 +239,10 @@ CONSOLE_HTML = """<!DOCTYPE html>
     <p class="hint">请在 MaaPetit 开启全局快捷键，并将“开始当前自动流”设为相同组合。点击输入框后按组合键即可录入，也可手工输入。启动 MaaPetit 当前选中的自动流，不自动选择上次任务。机器人不读取或修改宿主设置，不切换窗口。发送的按键可能被前台程序接收，请确保没有快捷键冲突。仅支持 F1-F12 配合 Ctrl/Alt/Shift，排除 F5、F12。宿主与机器人权限需一致，锁屏时不可用。</p>
     <h2>截图与自启</h2>
     <label class="inline"><input type="checkbox" id="s-shot"> 允许远程截图</label>
+    <label class="inline"><input type="checkbox" id="s-radiant"> 焕彩推送优先使用宿主截图（独立于远程截图开关）</label>
+    <label>等待上限（毫秒）<input type="number" id="s-rad-wait" min="500" max="10000"></label>
+    <label>宿主截图目录<input id="s-rad-dir" maxlength="512" placeholder="默认 config/fishing_screenshots"></label>
+    <p>请在 MaaPetit 开启「焕彩鱼获自动截图」并保留 UID 遮挡。找不到宿主图或关闭优先开关时，若允许远程截图，会发送整个桌面，可能包含 UID 和其他窗口。</p>
     <label class="inline"><input type="checkbox" id="s-autostart"> 开机自动启动</label>
     <div class="grid">
       <label class="field">托盘图标
@@ -264,6 +269,22 @@ CONSOLE_HTML = """<!DOCTYPE html>
   </div>
 </section>
 
+<section id="tab-updates" class="panel">
+  <div class="card section">
+    <h2>当前版本 v__VERSION__</h2>
+    <div class="row"><label for="update-channel">更新渠道</label>
+      <select id="update-channel" disabled onchange="saveChannel()"><option value="stable">正式版</option><option value="beta">测试版</option></select>
+      <span class="hint" id="channel-status" role="status"></span></div>
+    <p class="hint">正式版只提醒稳定更新。测试版同时接收预发布和正式版提醒。切换后自动保存，不会更改已安装的版本。</p>
+    <div class="row"><button class="act" id="update-check" onclick="checkUpdates(true)">检查更新</button>
+      <a id="release-link" href="https://github.com/Aholefish/maapetit-qqbot/releases" target="_blank" rel="noopener noreferrer">前往 GitHub Releases</a></div>
+    <p id="update-state" role="status">正在检查更新…</p>
+    <h2 id="remote-title">渠道最新版本 · 更新日志</h2>
+    <div id="remote-notes" style="white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.8"></div>
+    <p class="hint">打开控制台时自动检查，之后每 6 小时检查一次。手动检查间隔 1 分钟。仅提醒，不自动安装。</p>
+  </div>
+  <div class="card section"><h2>更新日志</h2><div id="release-history">正在读取本机日志…</div></div>
+</section>
 <section id="tab-diag" class="panel">
   <div class="card section">
     <div class="row"><button class="act" onclick="runDiag()">运行诊断</button><span class="hint" id="diag-note"></span></div>
@@ -303,6 +324,7 @@ const icons = {
   commands:'M12 6Q8 3 2 5v14q6-2 10 1 4-3 10-1V5q-6-2-10 1v14',
   bench:'M3 4h18v16H3z M7 9l3 3-3 3 M13 15h4',
   settings:'M3 7h4m4 0h10M3 17h10m4 0h4 M7 7a2 2 0 1 0 4 0 2 2 0 1 0-4 0 M13 17a2 2 0 1 0 4 0 2 2 0 1 0-4 0',
+  updates:'M12 3v12 M7 10l5 5 5-5 M4 17v4h16v-4',
   diag:'M2 12h5l3-8 4 16 3-8h5'
 };
 const tabs = [...document.querySelectorAll('nav button')];
@@ -471,6 +493,9 @@ async function loadSettings(){
     $('s-periodic').checked = s.periodic_enabled; $('s-periodic-start').checked = s.periodic_on_start;
     $('s-periodic-min').value = s.periodic_minutes;
     $('s-status-shot').checked = s.status_screenshot;
+    $('s-radiant').checked = s.radiant_use_host_screenshot === true;
+    $('s-rad-wait').value = s.radiant_screenshot_wait_ms;
+    $('s-rad-dir').value = s.radiant_screenshot_dir;
     $('s-start-enabled').checked = s.remote_start_enabled === true;
     $('s-start-hotkey').value = s.remote_start_hotkey || 'Ctrl+Alt+F10';
     $('s-shot').checked = s.screenshot_enabled; $('s-autostart').checked = s.autostart;
@@ -485,6 +510,9 @@ async function loadSettings(){
 
 async function saveSettings(){
   const payload = {
+    radiant_use_host_screenshot: $('s-radiant').checked,
+    radiant_screenshot_wait_ms: +$('s-rad-wait').value,
+    radiant_screenshot_dir: $('s-rad-dir').value.trim(),
     remote_start_enabled: $('s-start-enabled').checked,
     remote_start_hotkey: $('s-start-hotkey').value.trim(),
     report_time: $('s-report-time').value.trim(), quiet_start: $('s-quiet-start').value.trim(), quiet_end: $('s-quiet-end').value.trim(),
@@ -557,6 +585,81 @@ async function testAlert(){
   catch(e){ $('alert-msg').textContent = e.message; }
 }
 
+async function loadReleaseHistory(){
+  const box = $('release-history');
+  try {
+    const data = await api('/api/updates');
+    const channel = $('update-channel');
+    channel.value = channel.dataset.saved = data.channel;
+    channel.disabled = false;
+    box.replaceChildren();
+    for(const item of data.history){
+      const entry = document.createElement('details');
+      const title = document.createElement('summary');
+      const notes = document.createElement('div');
+      entry.open = item.version === data.current;
+      entry.style.cssText = 'padding:14px 0;border-top:1px solid var(--line)';
+      title.style.cssText = 'cursor:pointer;font-weight:600';
+      title.textContent = (entry.open ? '当前版本 · ' : '') + item.title;
+      notes.style.cssText = 'white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.85;margin-top:10px';
+      notes.textContent = item.notes;
+      entry.append(title,notes);
+      box.append(entry);
+    }
+    if(!data.history.length) box.textContent = '未找到随包更新日志';
+  } catch { box.textContent = '读取本机日志失败，请刷新控制台。'; }
+}
+let updateSeq = 0;
+async function saveChannel(){
+  const field = $('update-channel');
+  field.disabled = true;
+  ++updateSeq;
+  $('update-check').disabled = true;
+  $('channel-status').textContent = '保存中…';
+  try {
+    const saved = await api('/api/updates/channel',{method:'POST', headers:{'Content-Type':'application/json'},body:JSON.stringify({channel:field.value})});
+    field.dataset.saved = saved.channel;
+    $('channel-status').textContent = '已保存';
+  } catch {
+    field.value = field.dataset.saved;
+    $('channel-status').textContent = '保存失败，请重试';
+  } finally {
+    field.disabled = false;
+    $('update-check').disabled = false;
+    checkUpdates(true);
+  }
+}
+async function checkUpdates(force=false){
+  const button = $('update-check'), state = $('update-state'), field = $('update-channel');
+  if(button.disabled) return;
+  const seq = ++updateSeq;
+  button.disabled = true;
+  state.textContent = '正在检查 GitHub Releases…';
+  $('update-dot').hidden = true;
+  $('remote-title').textContent = '渠道最新版本 · 更新日志';
+  $('remote-notes').textContent = '';
+  $('release-link').href = 'https://github.com/Aholefish/maapetit-qqbot/releases';
+  $('release-link').textContent = '查看 GitHub 发布页';
+  try {
+    const result = await api('/api/updates/check?force='+force,{method:'POST'});
+    if(seq !== updateSeq) return;
+    field.value = field.dataset.saved = result.channel;
+    field.disabled = false;
+    state.textContent = result.message + ' · 检查时间 ' + result.checked;
+    if(result.error || !result.latest){
+      $('remote-notes').textContent = result.error ? '暂时无法获取发布说明，可查看下方本机日志。' : '该渠道暂无发布记录。';
+      return;
+    }
+    $('update-dot').hidden = !result.available;
+    $('release-link').href = result.url;
+    if(result.available) $('release-link').textContent = '前往 GitHub 下载安装包';
+    $('remote-title').textContent = '渠道最新版本 ' + result.latest + ' · 更新日志';
+    $('remote-notes').textContent = result.notes || '该版本未填写发布说明。';
+  } catch { if(seq === updateSeq) state.textContent = '检测失败，请稍后重试。'; }
+  finally { if(seq === updateSeq) button.disabled = false; }
+}
+loadReleaseHistory().then(()=>checkUpdates());
+setInterval(()=>checkUpdates(), 6*60*60*1000);
 refresh(); setInterval(refresh, 3000);
 const initialTab = location.hash.replace('#','');
 if(initialTab) go(initialTab);

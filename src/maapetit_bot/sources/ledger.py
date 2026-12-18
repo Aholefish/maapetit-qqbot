@@ -273,6 +273,14 @@ class LedgerSource:
             self.hub.set_health("ledger", "渔获账本 (D3)", True, detail, str(path))
             return raw
 
+    def harvest_doc(self):
+        """Select and read under one lock so an account switch cannot mix ledgers."""
+        with self._lock:
+            if self.doc() is None:
+                return None
+            path = self.hub.path('config', 'harvest_stats') / self._selected.relative_to(self.stats_dir)
+            return self._read(path, 'harvest_stats')
+
     def harvest_status(self) -> str:
         with self._lock:
             if self.doc() is None:

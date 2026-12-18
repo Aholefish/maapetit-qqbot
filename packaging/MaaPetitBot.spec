@@ -9,6 +9,15 @@ from pathlib import Path
 
 ROOT = Path(SPECPATH).resolve().parent  # noqa: F821
 
+import re
+from runpy import run_path
+
+version = run_path(str(ROOT / 'src/maapetit_bot/__init__.py'))['__version__']
+changelog = ROOT / 'CHANGELOG.md'
+entries = re.split(r'^## +', changelog.read_text(encoding='utf-8-sig'), flags=re.M)
+if not any(entry.startswith(f'[{version}]') and entry.partition('\n')[2].strip() for entry in entries):
+    raise SystemExit(f'请先在 CHANGELOG.md 填写 {version} 的更新日志')
+
 hiddenimports = [
     "uvicorn.logging",
     "uvicorn.loops",
@@ -31,7 +40,7 @@ a = Analysis(  # noqa: F821
     [str(ROOT / "launcher.py")],
     pathex=[str(ROOT / "src")],
     binaries=[],
-    datas=[(str(ROOT / 'src/maapetit_bot/assets/avatar.png'), 'maapetit_bot/assets')],
+    datas=[(str(ROOT / 'src/maapetit_bot/assets/avatar.png'), 'maapetit_bot/assets'), (str(changelog), '.')],
     hiddenimports=hiddenimports,
     hookspath=[],
     runtime_hooks=[],

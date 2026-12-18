@@ -102,6 +102,7 @@ class Kernel:
             shots=self.shots,
             config_store=self.store,
             daily_sender=self.qq.broadcast,
+            radiant_sender=self.qq.broadcast,
             round_reply=self.engine._fishing_round,
         )
         if getattr(self, "web", None):

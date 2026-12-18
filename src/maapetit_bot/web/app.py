@@ -92,6 +92,32 @@ class WebConsole:
                 response.set_cookie(COOKIE_NAME, console.token, httponly=True, samesite="lax")
             return response
 
+        from ..core.updates import UpdateChecker, history as release_history, RELEASES
+        update_checker = UpdateChecker()
+
+        def channel():
+            from ..core.updates import version_key
+            selected = console.kernel.store.snapshot().ui.update_channel
+            if selected in ('stable', 'beta'):
+                return selected
+            return 'beta' if version_key(__version__)[3] < 3 else 'stable'
+
+        @app.get('/api/updates')
+        async def updates():
+            return {'current': __version__, 'history': release_history(), 'url': RELEASES, 'channel': channel()}
+
+        @app.post('/api/updates/channel')
+        async def save_channel(payload: dict):
+            selected = payload.get('channel')
+            if selected not in ('stable', 'beta'):
+                return JSONResponse({'error': '无效的更新渠道'}, status_code=400)
+            console.kernel.store.update(**{'ui.update_channel': selected})
+            return {'channel': selected}
+
+        @app.post('/api/updates/check')
+        async def check_updates(force: bool = False):
+            return await update_checker.check(force, channel())
+
         @app.get("/healthz")
         async def healthz():
             return {"ok": True, "version": __version__}
@@ -261,6 +287,9 @@ class WebConsole:
                 "quiet_start": cfg.alerts.quiet_start,
                 "quiet_end": cfg.alerts.quiet_end,
                 "dedupe_minutes": cfg.alerts.dedupe_minutes,
+                'radiant_use_host_screenshot': cfg.alerts.radiant_use_host_screenshot,
+                'radiant_screenshot_wait_ms': cfg.alerts.radiant_screenshot_wait_ms,
+                'radiant_screenshot_dir': cfg.alerts.radiant_screenshot_dir,
                 "streak_threshold": cfg.alerts.streak_threshold,
                 "silent_minutes": cfg.alerts.silent_minutes,
                 "task_stopped": cfg.alerts.task_stopped,
@@ -300,6 +329,17 @@ class WebConsole:
                 if key in payload and util.parse_hhmm(str(payload[key]), None) is None:
                     return JSONResponse({"ok": False, "error": "时间格式应为 HH:MM"}, status_code=400)
             from ..win32.hotkey import normalize_hotkey, HotkeyError
+            for key, expected in [('radiant_use_host_screenshot', bool), ('radiant_screenshot_wait_ms', int), ('radiant_screenshot_dir', str)]:
+                if key not in payload:
+                    continue
+                value = payload[key]
+                if type(value) is not expected:
+                    return JSONResponse({'ok': False, 'error': '焕彩截图参数类型错误'}, status_code=400)
+                if expected is int:
+                    value = min(10000, max(500, value))
+                if expected is str and (len(value) > 512 or '\x00' in value):
+                    return JSONResponse({'ok': False, 'error': '截图目录无效或过长'}, status_code=400)
+                setattr(cfg.alerts, key, value)
             for key in ('remote_start_enabled',):
                 if key in payload and type(payload[key]) is not bool:
                     return JSONResponse({'ok': False, 'error': '启动开关必须为布尔值'}, status_code=400)
