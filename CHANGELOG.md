@@ -2,9 +2,23 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 风格，版本号使用语义化版本。
 
-## [Unreleased]
+## [Unreleased]（计划 1.1.1，尚未开发）
 
-- 整合计划见 [docs/整合优化计划-MaaPetit-0.2.6.md](docs/整合优化计划-MaaPetit-0.2.6.md)：0.2.6 回归夹具、任务分类补全、多账号展示、赶海/捕虫查询、焕彩截图等。
+- 需求范围：`/赶海`、`/捕虫` 总账出图（纯图片、无文案、无别名）与焕彩鱼获自动截图推送，详见 [docs/需求文档-赶海捕虫与焕彩截图.md](docs/需求文档-赶海捕虫与焕彩截图.md)。
+- 其他计划项见 [docs/整合优化计划-MaaPetit-0.2.6.md](docs/整合优化计划-MaaPetit-0.2.6.md)，均不在 1.1.0 内。
+
+## [1.1.0] - 2026-12-18
+
+### Added
+
+- 首个开源发布版本：补齐 README、MIT License、CONTRIBUTING、CODE_OF_CONDUCT、SECURITY、CHANGELOG、Issue/PR 模板与 GitHub Actions CI。
+- 新增 `docs/整合优化计划-MaaPetit-0.2.6.md` 与 `docs/需求文档-赶海捕虫与焕彩截图.md`。
+
+### Changed
+
+- 打包脚本迁移至 `packaging/`，安装脚本改读 `dist/MaaPetitBot/` 并支持 `AppVersion` 覆盖。
+- 程序、安装器与 README 版本号统一为 **1.1.0**，基于当前源码重新构建 Windows x64 安装包 `MaaPetitQQBot-Setup-1.1.0.exe`。
+- 保持对 MaaPetit 0.2.6 数据格式的兼容；`pytest -q` 144 项全部通过。
 
 ## [1.0.11] - 2026-12-16
 

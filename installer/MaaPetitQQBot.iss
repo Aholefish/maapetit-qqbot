@@ -2,7 +2,7 @@
 ; 读取 packaging\build.ps1 产出的 dist\MaaPetitBot\*，输出到 release-artifacts\
 
 #ifndef AppVersion
-  #define AppVersion "1.0.11"
+  #define AppVersion "1.1.0"
 #endif
 #define AppName "MaaPetit QQ 助手"
 #define AppPublisher "MaaPetit QQBot"

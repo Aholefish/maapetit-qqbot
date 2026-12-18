@@ -7,7 +7,7 @@
 
 from pathlib import Path
 
-ROOT = Path(SPECPATH).resolve().parent.parent  # noqa: F821
+ROOT = Path(SPECPATH).resolve().parent  # noqa: F821
 
 hiddenimports = [
     "uvicorn.logging",
