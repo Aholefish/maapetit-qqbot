@@ -1,6 +1,6 @@
 # MaaPetit QQ 助手
 
-一个纯ai自主编写的本地运行的 QQ 私聊机器人：手机随时查看 **MaaPetit** 的挂机状态、渔获统计与全屏截图，异常时主动告警。
+一个由 AI 自主编写的本地 QQ 私聊机器人：手机随时查看 **MaaPetit** 的挂机状态、渔获统计与全屏截图，异常时主动告警。
 
 > 当前版本：**v1.1.0** · 适配 MaaPetit **0.2.6** · Windows 10/11 x64 · Python 3.11+
 
@@ -193,7 +193,7 @@ powershell -ExecutionPolicy Bypass -File packaging\build.ps1
 ## 已知限制
 
 - 仅支持 Windows 10/11 x64（依赖 Win32 GDI 抓帧、DPAPI 与托盘）。
-- 为避免辅助脚本运行，采用全屏截图，会包含桌面上的其他窗口；想让机器人看到游戏画面，请把游戏切至前台。
+- 采用全屏 GDI 截图（不接触宿主 FramePool），会包含桌面上的其他窗口；想让机器人看到游戏画面，请先把游戏切到前台。
 - 未发现宿主可用的外部停止接口，`/停止` 采用提示降级，不强行结束宿主或游戏进程。
 - 统计长图依赖系统中文字体（优先 `msyh.ttc`），精简系统可能回退默认字体。
 - 主动 QQ 消息受平台频次限制，失败会记录在插件日志。
@@ -202,7 +202,7 @@ powershell -ExecutionPolicy Bypass -File packaging\build.ps1
 
 ## 参与贡献
 
-欢迎提交 Issue 与 Pull Request。开始前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md)、[CODE\_OF\_CONDUCT.md](CODE_OF_CONDUCT.md) 与 [SECURITY.md](SECURITY.md)。
+欢迎提交 Issue 与 Pull Request。开始前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md)、[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) 与 [SECURITY.md](SECURITY.md)。
 
 ## 开源许可
 

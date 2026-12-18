@@ -30,7 +30,7 @@ body:
     id: bot-version
     attributes:
       label: 机器人版本
-      placeholder: 例如 v1.0.11（`launcher.py --version` 或控制台页面）
+      placeholder: 例如 v1.1.0（`launcher.py --version` 或控制台页面）
     validations:
       required: true
   - type: input
