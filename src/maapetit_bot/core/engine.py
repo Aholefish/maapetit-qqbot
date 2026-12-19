@@ -68,6 +68,8 @@ class CommandEngine:
         self.last_routes: list[Route] = []
         self._start_lock = asyncio.Lock()
         self._last_start_at = 0.0
+        self._stop_lock = asyncio.Lock()
+        self._last_stop_at = None
 
     async def handle(self, text: str, conv_id: str = "default") -> Reply:
         # 二次确认：/停止 后回复「确认」
@@ -126,7 +128,7 @@ class CommandEngine:
             elif routed.intent == "detail":
                 reply = self._detail(conv_id)
             elif routed.intent == "stop":
-                reply = self._stop(conv_id, routed)
+                reply = await self._stop(conv_id, routed)
             elif routed.intent in ("pause", "resume"):
                 reply = Reply(PAUSE_DEGRADE, intent=routed.intent, confidence=routed.confidence)
             else:
@@ -371,9 +373,62 @@ class CommandEngine:
             return Reply(cards.NOT_UNDERSTOOD if last is None else NO_CONTEXT, intent="detail")
         return Reply(last.full_text, intent="detail")
 
-    def _stop(self, conv_id: str, routed: Route) -> Reply:
-        # R-04：外部控制通道不可用时直接走降级话术，不做任何强杀/注入
-        return Reply(STOP_DEGRADE, intent="stop", confidence=routed.confidence)
+    def _stop_gate(self, conv_id):
+        cfg = self.config()
+        if cfg.ui.remote_stop_enabled is not True:
+            return STOP_DEGRADE, None
+        if not cfg.is_allowed(openid=conv_id):
+            return '停止仅允许白名单 QQ 私聊使用。', None
+        snap = self.state.snapshot(max_age=0)
+        if not snap.host_alive or len(snap.host_pids) != 1:
+            return '宿主未运行或存在多个宿主，未发送快捷键。', None
+        uncertain = '无法确认宿主任务状态，未发送快捷键。'
+        if any(h.key == 'events' and not h.ok for h in self.hub.health()):
+            return uncertain, None
+        task = snap.current
+        if task is None:
+            ledger = self.history.ledger
+            raw = ledger.doc()
+            if self.events.current or raw is None or any(s.get('status') == 'running' for _, s in ledger._scan(raw)):
+                return uncertain, None
+            return '当前没有正在运行的任务，无需停止。', None
+        if task.pid != snap.host_pids[0] or not task.action or not task.started_at:
+            return uncertain, None
+        return '', (task.pid, task.action, task.started_at, cfg.ui.remote_stop_hotkey)
+
+    async def _stop(self, conv_id: str, routed: Route) -> Reply:
+        from .router import ALIASES
+        if self.config().ui.remote_stop_enabled is not True:
+            return Reply(STOP_DEGRADE, intent='stop', confidence=routed.confidence)
+        # 普通询问也可能命中关键词打分，只有完整别名可以操作宿主。
+        command = ''.join(routed.raw.split()).replace('／', '/').removeprefix('/')
+        if command not in ALIASES['stop']:
+            return Reply('请单独发送 /停止，未发送快捷键。')
+        if self._stop_lock.locked():
+            return Reply('已有停止请求正在处理，未重复发送。')
+        async with self._stop_lock:
+            if self._last_stop_at is not None and time.monotonic() - self._last_stop_at < 8:
+                return Reply('停止请求冷却中，请等待 8 秒后再试，未重复发送。')
+            error, target = self._stop_gate(conv_id)
+            if error:
+                return Reply(error)
+            await asyncio.sleep(0.3)
+            error, fresh = self._stop_gate(conv_id)
+            if error or fresh != target:
+                return Reply(error or '宿主、任务或快捷键发生变化，已取消停止。')
+            self._last_stop_at = time.monotonic()
+            try:
+                await asyncio.to_thread(send_start_hotkey, target[3])
+            except (HotkeyError, OSError):
+                return Reply('未确认快捷键发送成功，未自动重试。请检查快捷键与权限。')
+            for _ in range(10):
+                await asyncio.sleep(0.5)
+                snap = self.state.snapshot(max_age=0)
+                if not snap.host_alive or tuple(snap.host_pids) != (target[0],):
+                    break
+                if snap.current is None:
+                    return Reply('已确认宿主任务已停止。')
+            return Reply('停止快捷键已发送一次，暂未确认任务停止。请检查宿主全局快捷键、当前自动流及权限，机器人不会自动重发。')
 
     # ---------------------------------------------------------- 记录上下文
     def _reply(self, conv_id: str, reply: Reply, route_text: str = "") -> Reply:

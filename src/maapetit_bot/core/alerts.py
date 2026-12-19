@@ -22,6 +22,23 @@ from dataclasses import replace
 Sender = Callable[[str, list[bytes] | None], Awaitable[bool | None]]
 
 
+NO_CATCH_SECONDS = 300
+NO_CATCH_TASKS = {
+    'MaaPetit_CoastalFishing': ('fishing_coastal', '海岸钓鱼'),
+    'MaaPetit_InlandLakeFishing': ('fishing_inland_lake', '鱼塘钓鱼'),
+    'MaaPetit_BazaarBridgeFishing': ('fishing_bazaar_bridge', '星空街市绕桥钓鱼'),
+}
+
+
+@dataclass
+class NoCatchTimer:
+    session: tuple
+    catches: int
+    last: float | None
+    elapsed: float = 0.0
+    notified: bool = False
+
+
 def _session_key(action: str, started_at: datetime | None) -> str:
     return f"{action}:{started_at.isoformat() if started_at else ''}"
 
@@ -97,6 +114,8 @@ class AlertEngine:
         self._persist_warning = ""
         self._daily_busy = False
         self._last_silent_ping: dict[str, float] = {}
+        self._no_catch: NoCatchTimer | None = None
+        self._no_catch_cycle = 0
         self._last_streak_check = 0.0
         # 连续失败告警：记录每个任务「上次告警时看过的最后一条记录」，避免重复推送、避免在任务已停止后继续推送
         self._streak_marker: dict[str, float] = {}
@@ -191,14 +210,51 @@ class AlertEngine:
         # 仅对同一次到期去重，不阻止同一会话的后续周期。
         await self._send_status('status_periodic', f'{key}:{now}')
 
+    async def _tick_no_catch(self, snap) -> None:
+        # 宿主内部暂停不可见，只累计有运行会话且账本可读的时间。
+        task = snap.current if self.enabled and self.config().alerts.no_catch is True and snap.host_alive else None
+        info = NO_CATCH_TASKS.get(task.action) if task else None
+        if not info or not task.started_at:
+            self._no_catch = None
+            return
+        host = self.state.hostcfg.load()
+        if not host or not host.no_catch_notify_enabled(info[0]):
+            self._no_catch = None
+            return
+        now = time.monotonic()
+        session = (task.pid, task.action, task.started_at)
+        timer = self._no_catch
+        catches = snap.progress_catches
+        if catches is None:
+            if timer and timer.session == session:
+                timer.elapsed = 0.0
+                timer.last = None
+            else:
+                self._no_catch = None
+            return
+        if not timer or timer.session != session or catches != timer.catches:
+            self._no_catch_cycle += 1
+            self._no_catch = NoCatchTimer(session, catches, now)
+            return
+        if timer.last is not None:
+            timer.elapsed += max(0, min(15, now - timer.last))
+        timer.last = now
+        if timer.elapsed >= NO_CATCH_SECONDS and not timer.notified:
+            timer.notified = True
+            await self._send(f'{info[1]} · 连续 5 分钟无渔获\n任务仍在运行，请检查钓鱼位置和鱼竿。',
+                             None, kind='no_catch', critical=False,
+                             key=f'no_catch:{_session_key(task.action, task.started_at)}:{self._no_catch_cycle}')
+
     async def tick(self) -> None:
         if not self.enabled:
+            self._no_catch = None
             if time.monotonic() >= self._mute_until:
                 self.enabled = True
             else:
                 return
         cfg = self.config()
         snap = self.state.snapshot()
+        await self._tick_no_catch(snap)
         now = util.now_local()
         if cfg.daily_report_sent_on == now.date().isoformat():
             self._last_daily = cfg.daily_report_sent_on

@@ -449,7 +449,7 @@ COMMAND_DOCS: list[tuple[str, str, str]] = [
     ("report", "日报 / 周报与趋势", "报表"),
     ("detail", "展开上一条被截断的长内容", "详情"),
     ("remote_start", "任务停止且宿主在线时，发送控制台设定的开始任务快捷键", "启动"),
-    ("stop", "提示到 MXU 里安全停止任务", "停止"),
+    ("stop", "默认提示到 MXU 停止；开启后仅白名单私聊且确认任务运行时发送一次控制台配置的停止快捷键", "停止"),
     ("help", "返回指令速查", "帮助"),
 ]
 
@@ -517,6 +517,8 @@ for _intent, _phrases in ALIASES.items():
 def route(text: str) -> Route:
     raw = text or ""
     command = raw.strip().replace('／', '/')
+    if command.removeprefix('/').startswith(('开始自动流', '停止自动流')):
+        return Route('help', 0.0, matched='未命中', raw=raw)
     harvest = re.search(r'赶海|捕虫', raw)
     if harvest:
         keyword = harvest.group()

@@ -302,6 +302,9 @@ class WebConsole:
                 "periodic_minutes": cfg.alerts.periodic_minutes,
                 "periodic_on_start": cfg.alerts.periodic_on_start,
                 "status_screenshot": cfg.alerts.status_screenshot,
+                "remote_stop_enabled": cfg.ui.remote_stop_enabled,
+                "remote_stop_hotkey": cfg.ui.remote_stop_hotkey,
+                "no_catch": cfg.alerts.no_catch,
                 "remote_start_enabled": cfg.ui.remote_start_enabled,
                 "remote_start_hotkey": cfg.ui.remote_start_hotkey,
                 "screenshot_enabled": cfg.ui.screenshot_enabled,
@@ -340,6 +343,14 @@ class WebConsole:
                 if expected is str and (len(value) > 512 or '\x00' in value):
                     return JSONResponse({'ok': False, 'error': '截图目录无效或过长'}, status_code=400)
                 setattr(cfg.alerts, key, value)
+            for key in ('remote_stop_enabled', 'no_catch'):
+                if key in payload and type(payload[key]) is not bool:
+                    return JSONResponse({'ok': False, 'error': '开关必须为布尔值'}, status_code=400)
+            if 'remote_stop_hotkey' in payload:
+                try:
+                    cfg.ui.remote_stop_hotkey = normalize_hotkey(payload['remote_stop_hotkey'])
+                except (HotkeyError, TypeError, AttributeError) as exc:
+                    return JSONResponse({'ok': False, 'error': str(exc)}, status_code=400)
             for key in ('remote_start_enabled',):
                 if key in payload and type(payload[key]) is not bool:
                     return JSONResponse({'ok': False, 'error': '启动开关必须为布尔值'}, status_code=400)
@@ -349,6 +360,8 @@ class WebConsole:
                 except HotkeyError as exc:
                     return JSONResponse({'ok': False, 'error': str(exc)}, status_code=400)
             mapping = {
+                "remote_stop_enabled": ("ui", bool),
+                "no_catch": ("alerts", bool),
                 "remote_start_enabled": ("ui", bool),
                 "report_time": ("ui", str),
                 "quiet_start": ("alerts", str),

@@ -233,10 +233,14 @@ CONSOLE_HTML = """<!DOCTYPE html>
     </div>
   </div>
   <div class="card section">
-    <h2>空闲时远程启动</h2>
+    <label class="inline"><input type="checkbox" id="s-no-catch"> 无渔获提醒（需同时在 MaaPetit 任务选项里勾选「连续 5 分钟无渔获时提醒」）</label>
+    <h2>空闲时远程启动 / 运行时远程停止</h2>
     <label class="inline"><input type="checkbox" id="s-start-enabled"> 允许白名单发送 /启动，仅在确认无任务时发送一次快捷键</label>
     <label class="field">宿主开始任务快捷键<input id="s-start-hotkey" placeholder="Ctrl+Alt+F10" onkeydown="recordStartHotkey(event)"></label>
     <p class="hint">请在 MaaPetit 开启全局快捷键，并将“开始当前自动流”设为相同组合。点击输入框后按组合键即可录入，也可手工输入。启动 MaaPetit 当前选中的自动流，不自动选择上次任务。机器人不读取或修改宿主设置，不切换窗口。发送的按键可能被前台程序接收，请确保没有快捷键冲突。仅支持 F1-F12 配合 Ctrl/Alt/Shift，排除 F5、F12。宿主与机器人权限需一致，锁屏时不可用。</p>
+    <label class="inline"><input type="checkbox" id="s-stop-enabled"> 允许远程停止（/停止）</label>
+    <label class="field">宿主停止任务快捷键<input id="s-stop-hotkey" placeholder="F11" onkeydown="recordStartHotkey(event)"></label>
+    <p class="hint">请开启 MaaPetit「设置 → 快捷键 → 全局快捷键」，并与「停止当前自动流」保持一致（默认 F11）。仅白名单 QQ 私聊且确认任务运行时发送一次，不杀进程、不改宿主。按键可能被前台程序接收，请避免冲突。</p>
     <h2>截图与自启</h2>
     <label class="inline"><input type="checkbox" id="s-shot"> 允许远程截图</label>
     <label class="inline"><input type="checkbox" id="s-radiant"> 焕彩推送优先使用宿主截图（独立于远程截图开关）</label>
@@ -496,6 +500,9 @@ async function loadSettings(){
     $('s-radiant').checked = s.radiant_use_host_screenshot === true;
     $('s-rad-wait').value = s.radiant_screenshot_wait_ms;
     $('s-rad-dir').value = s.radiant_screenshot_dir;
+    $('s-no-catch').checked = s.no_catch === true;
+    $('s-stop-enabled').checked = s.remote_stop_enabled === true;
+    $('s-stop-hotkey').value = s.remote_stop_hotkey || 'F11';
     $('s-start-enabled').checked = s.remote_start_enabled === true;
     $('s-start-hotkey').value = s.remote_start_hotkey || 'Ctrl+Alt+F10';
     $('s-shot').checked = s.screenshot_enabled; $('s-autostart').checked = s.autostart;
@@ -513,6 +520,9 @@ async function saveSettings(){
     radiant_use_host_screenshot: $('s-radiant').checked,
     radiant_screenshot_wait_ms: +$('s-rad-wait').value,
     radiant_screenshot_dir: $('s-rad-dir').value.trim(),
+    no_catch: $('s-no-catch').checked,
+    remote_stop_enabled: $('s-stop-enabled').checked,
+    remote_stop_hotkey: $('s-stop-hotkey').value.trim(),
     remote_start_enabled: $('s-start-enabled').checked,
     remote_start_hotkey: $('s-start-hotkey').value.trim(),
     report_time: $('s-report-time').value.trim(), quiet_start: $('s-quiet-start').value.trim(), quiet_end: $('s-quiet-end').value.trim(),

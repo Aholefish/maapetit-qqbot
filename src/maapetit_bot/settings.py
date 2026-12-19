@@ -171,6 +171,7 @@ class AlertConfig:
     daily_report: bool = True
     notify_completion: bool = False
     dedupe_minutes: int = 10
+    no_catch: bool = False
     radiant_use_host_screenshot: bool = True
     radiant_screenshot_wait_ms: int = 3000
     radiant_screenshot_dir: str = ''
@@ -201,6 +202,8 @@ class UiConfig:
     theme: str = "light"
     remote_start_enabled: bool = False
     remote_start_hotkey: str = "Ctrl+Alt+F10"
+    remote_stop_enabled: bool = False
+    remote_stop_hotkey: str = 'F11'
     update_channel: str = 'auto'
 
 
@@ -257,6 +260,7 @@ class Config:
                 "silent_task": self.alerts.silent_task,
                 "daily_report": self.alerts.daily_report,
                 "notify_completion": self.alerts.notify_completion,
+                'no_catch': self.alerts.no_catch,
                 "dedupe_minutes": self.alerts.dedupe_minutes,
                 'radiant_use_host_screenshot': self.alerts.radiant_use_host_screenshot,
                 'radiant_screenshot_wait_ms': self.alerts.radiant_screenshot_wait_ms,
@@ -281,6 +285,8 @@ class Config:
                 "autostart": self.ui.autostart,
                 "theme": self.ui.theme,
                 "update_channel": self.ui.update_channel,
+                'remote_stop_enabled': self.ui.remote_stop_enabled,
+                'remote_stop_hotkey': self.ui.remote_stop_hotkey,
                 "remote_start_enabled": self.ui.remote_start_enabled,
                 "remote_start_hotkey": self.ui.remote_start_hotkey,
             },

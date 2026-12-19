@@ -30,6 +30,7 @@ class TaskEntry:
     instance_name: str
     instance_id: str
     options: list[OptionSummary] = field(default_factory=list)
+    no_catch_notify: bool = False
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -48,6 +49,10 @@ class HostConfigData:
     window_name: str = ""
     game_exe: str = ""
     labels: dict[str, str] = field(default_factory=dict)
+
+    def no_catch_notify_enabled(self, task_name: str) -> bool:
+        # 事件没有实例编号，同名任务中任一启用且勾选的条目生效。
+        return any(t.task_name == task_name and t.enabled and t.no_catch_notify for t in self.tasks)
 
     def enabled_tasks(self) -> list[TaskEntry]:
         return [t for t in self.tasks if t.enabled]
@@ -135,11 +140,15 @@ class HostConfigSource:
                 name = str(task.get("taskName") or "")
                 if not name:
                     continue
+                options = task.get('optionValues') or {}
+                notice = options.get('SharedFishing_NoCatchNotify') if isinstance(options, dict) else None
                 data.tasks.append(
                     TaskEntry(
                         task_name=name,
                         label=labels.get(name, name),
                         enabled=bool(task.get("enabled", False)),
+                        no_catch_notify=(task.get('enabled') is True and isinstance(notice, dict)
+                                         and notice.get('type') == 'switch' and notice.get('value') is True),
                         instance_name=inst_name,
                         instance_id=str(inst.get("id") or ""),
                         options=self._options(task.get("optionValues") or {}),
