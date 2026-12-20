@@ -10,24 +10,6 @@ from pathlib import Path
 from PIL import Image
 from .events import radiant_filename, _parse_time
 
-LIMIT = 5 * 1024 * 1024
-
-
-def as_jpeg(data, compact=False):
-    with Image.open(io.BytesIO(data)) as src:
-        frame = src.convert('RGB')
-    budget = 512 * 1024 if compact else 1024 * 1024
-    sizes = [(1600, 80), (1280, 75), (960, 70), (640, 65)]
-    if not compact:
-        sizes.insert(0, (2560, 90))
-    for side, quality in sizes:
-        frame.thumbnail((side, side), Image.Resampling.LANCZOS)
-        out = io.BytesIO()
-        frame.save(out, 'JPEG', quality=quality)
-        if out.tell() <= budget:
-            return out.getvalue()
-    raise ValueError('焕彩图片压缩后仍超出上传预算')
-
 
 def _hints(stream, event):
     hints = []

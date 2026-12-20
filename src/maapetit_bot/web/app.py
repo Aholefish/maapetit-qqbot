@@ -261,7 +261,7 @@ class WebConsole:
             if shot.ok and shot.jpeg:
                 return Response(
                     content=shot.jpeg,
-                    media_type="image/jpeg",
+                    media_type="image/png" if shot.jpeg.startswith(b'\x89PNG') else "image/jpeg",
                     headers={"X-Shot-Source": shot.source, "Cache-Control": "no-store"},
                 )
             return JSONResponse({"ok": False, "caption": shot.caption or shot.reason})

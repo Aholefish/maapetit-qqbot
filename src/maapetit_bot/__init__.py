@@ -10,4 +10,4 @@
 - ``daemon``   守护进程与托盘
 """
 
-__version__ = "1.1.1-beta7"
+__version__ = "1.1.1-beta9"

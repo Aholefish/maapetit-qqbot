@@ -1,4 +1,4 @@
-"""截图后处理：黑图检测、降采样、JPEG 压缩、临时文件清理（PRD §8.2）。"""
+"""截图：黑图检测、原始像素封装、临时文件清理。"""
 
 from __future__ import annotations
 
@@ -34,37 +34,37 @@ def fingerprint(image: Image.Image) -> bytes:
     return image.convert("L").resize((32, 18)).tobytes()
 
 
-def to_jpeg(
-    image: Image.Image,
-    max_width: int = 2560,
-    quality: int = 82,
-    max_bytes: int = 768 * 1024,
-) -> bytes:
-    """快速编码桌面画面，优先减少上传字节和重复编码。"""
-    if image.width > max_width:
-        ratio = max_width / image.width
-        image = image.resize((max_width, max(1, int(image.height * ratio))), Image.LANCZOS)
-    for current_quality in (quality, min(quality, 72)):
-        buffer = io.BytesIO()
-        image.save(buffer, format='JPEG', quality=current_quality, subsampling=2)
-        data = buffer.getvalue()
-        if len(data) <= max_bytes:
-            return data
-        if current_quality == quality:
+# 即使按 Base64 后的请求体计算也小于 5M，预留 JSON 开销。
+DIRECT_LIMIT = 3_740_000
+
+
+def to_jpeg(image: Image.Image, *, slow=False) -> bytes:
+    """正常路径只编码一次，不做循环试压；慢链路保持清晰度，适当减小尺寸。"""
+    if image.mode != 'RGB':
+        image = image.convert('RGB')
+    for edge, quality in ((1600 if slow else max(image.size), 86 if slow else 88), (1920, 85)):
+        if max(image.size) > edge:
             image = image.copy()
-            image.thumbnail((1280, 1080), Image.Resampling.BILINEAR)
-    return data
+            image.thumbnail((edge, edge), Image.Resampling.BILINEAR)
+        buffer = io.BytesIO()
+        image.save(buffer, format='JPEG', quality=quality, optimize=False)
+        if buffer.tell() <= DIRECT_LIMIT:
+            return buffer.getvalue()
+    raise ValueError('图片超出 QQ 直传限制')
 
 
-def to_png(image: Image.Image) -> bytes:
-    buffer = io.BytesIO()
-    image.save(buffer, format="PNG", optimize=True)
-    return buffer.getvalue()
+def for_upload(data: bytes) -> bytes:
+    if len(data) <= DIRECT_LIMIT:
+        return data
+    with Image.open(io.BytesIO(data), formats=['JPEG', 'PNG']) as image:
+        if image.width * image.height > 40_000_000:
+            raise ValueError('图片像素过大')
+        return to_jpeg(image)
 
 
-def load_image(path: Path) -> Image.Image | None:
+def load_image(data: bytes) -> Image.Image | None:
     try:
-        with Image.open(path) as img:
+        with Image.open(io.BytesIO(data), formats=['PNG', 'JPEG']) as img:
             return img.convert("RGB")
     except Exception:
         return None

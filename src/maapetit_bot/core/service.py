@@ -74,6 +74,7 @@ class Kernel:
         self.history = HistoryIndex(self.hub, self.perf, ledger=self.stats.ledger)
         self.state = LiveState(self.hub, self.events, self.perf, self.stats, self.hostcfg, self.history)
         self.shots = ShotService(self.hub, self.events, self.shots_src, lambda: self.store.snapshot())
+        self.shots.slow_link = lambda: self.qq.slow_link()
         self.engine = CommandEngine(
             self.hub,
             self.events,

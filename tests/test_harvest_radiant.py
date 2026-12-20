@@ -19,7 +19,7 @@ from maapetit_bot.sources import SourceHub, EventStream
 from maapetit_bot.sources.events import Event, radiant_filename
 from maapetit_bot.sources.ledger import LedgerSource
 from maapetit_bot.sources.harvest import read_totals, HarvestError
-from maapetit_bot.sources.radiant_shots import RadiantScreenshotLocator, LIMIT
+from maapetit_bot.sources.radiant_shots import RadiantScreenshotLocator
 
 
 def png(color='blue'):
@@ -55,8 +55,10 @@ def test_image_only(tmp_path, cmd, kind, account):
     assert reply.intent == 'harvest_'+kind and reply.text == '' and len(reply.images) == 1
     assert Image.open(io.BytesIO(reply.images[0])).format == 'PNG'
     assert eng.preview(cmd)['images'] == 1
-    qq = NS(handle_text=AsyncMock(return_value=reply), _reply=AsyncMock(), _tokens=True, _send_images=AsyncMock())
-    asyncio.run(QQService._dispatch(qq, 'a', cmd, NS(id='m')))
+    qq = QQService.__new__(QQService)
+    qq.handle_text, qq._reply = AsyncMock(return_value=reply), AsyncMock()
+    qq._tokens, qq._send_images = True, AsyncMock()
+    asyncio.run(qq._dispatch('a', cmd, NS(id='m')))
     qq._reply.assert_not_called()
     qq._send_images.assert_awaited_once_with('a',reply.images,msg_id='m',start_seq=1)
 
@@ -203,14 +205,18 @@ def test_pond_prediction_keeps_session(tmp_path):
 
 @pytest.mark.parametrize('oversize, failure', [(True, ''), (False, 'reject'), (False, 'timeout'),
                                               (True, 'timeout'), (True, 'persistent'), (False, 'send')])
-def test_jpeg_retry(monkeypatch,oversize, failure):
+def test_original_upload(monkeypatch,oversize, failure):
     from maapetit_bot.platform import qq
     uploads, messages = [], []
-    def post(url,json,headers):
+    def post(url,headers,json=None,data=None):
+        if data is not None:
+            json = __import__('json').loads(data)
         response = MagicMock()
         response.status = 200
         if url.endswith('/files'):
             uploads.append(base64.b64decode(json['file_data']))
+            assert json['file_name'] == ('image.jpg' if oversize else 'image.png')
+            assert len(data) < 5_000_000
             if failure == 'persistent' or (failure == 'timeout' and len(uploads) == 1):
                 raise asyncio.TimeoutError()
             if failure == 'reject' and len(uploads) == 1:
@@ -224,19 +230,25 @@ def test_jpeg_retry(monkeypatch,oversize, failure):
         ctx.__aenter__.return_value = response
         return ctx
     session = MagicMock()
-    session.__aenter__.return_value = NS(post=post)
+    session.post = post
+    session.closed = False
     monkeypatch.setattr(qq.aiohttp,'ClientSession',Mock(return_value=session))
     service = object.__new__(QQService)
+    service._session = None
     service._tokens = NS(get=AsyncMock(return_value='test'))
     service.status = NS(mode='botpy',sent=0)
     service._allowed_for_active = lambda x:True
     service.log = Mock()
-    result = asyncio.run(service._upload_and_send('a', png()+bytes(LIMIT if oversize else 0), radiant=True))
-    assert result == (failure not in ('persistent', 'send'))
-    assert len(messages) == (0 if failure == 'persistent' else 1)
-    assert len(uploads) == (1 if failure in ('', 'send') else 2)
-    if failure != 'send':
-        assert uploads[-1].startswith(b'\xff\xd8')
+    original = png() + bytes(5 * 1024 * 1024 if oversize else 0)
+    result = asyncio.run(service._upload_and_send('a', original, radiant=True))
+    assert result == (failure == '')
+    assert len(messages) == int(failure in ('', 'send'))
+    assert len(uploads) == 1
+    if oversize:
+        assert uploads[0].startswith(b'\xff\xd8') and len(uploads[0]) < 3_740_000
+    else:
+        assert uploads[0] == original
+    qq.aiohttp.ClientSession.assert_called_once()
 
 
 def test_settings(temp_home):

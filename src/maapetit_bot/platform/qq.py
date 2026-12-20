@@ -298,12 +298,34 @@ class QQService:
             self.log.warning("处理私聊消息异常：%s", exc)
 
     async def _dispatch(self, openid: str, content: str, message, seq_start: int = 0) -> None:
+        from ..core.router import route
+        if route(content).intent != 'screenshot':
+            return await self._dispatch_reply(openid, content, message, seq_start)
+
+        async def progress():
+            await asyncio.sleep(1.7)
+            self._slow_until = time.monotonic() + 120
+            await self._reply(message, '截图正在处理或上传，稍后会继续发图。', msg_seq=seq_start + 3)
+
+        notice = asyncio.create_task(progress())
+        try:
+            return await self._dispatch_reply(openid, content, message, seq_start)
+        finally:
+            notice.cancel()
+            await asyncio.gather(notice, return_exceptions=True)
+
+    def slow_link(self):
+        return time.monotonic() < getattr(self, '_slow_until', 0)
+
+    async def _dispatch_reply(self, openid, content, message, seq_start):
+        received = time.monotonic()
         task = asyncio.create_task(self.handle_text(content, openid))
         seq = seq_start
         try:
             from ..core.router import route
-            if route(content).intent.startswith('harvest_'):
-                reply = await task  # Image-only commands must not emit a progress message.
+            intent = route(content).intent
+            if intent.startswith('harvest_') or intent == 'screenshot':
+                reply = await task  # 截图有独立的慢网提示，不重复发送。
             else:
                 reply = await asyncio.wait_for(asyncio.shield(task), timeout=8)
         except asyncio.TimeoutError:
@@ -320,10 +342,12 @@ class QQService:
             started = time.monotonic()
             ok = await self._upload_and_send(openid, images[0], caption=text,
                                              msg_id=getattr(message, 'id', ''), msg_seq=seq + 1)
-            self.log.info('截图上传及发送：%d 字节，%.0f ms，成功=%s', len(images[0]),
-                          (time.monotonic() - started) * 1000, ok)
+            elapsed = time.monotonic() - received
+            report = self.log.warning if elapsed > 3 or not ok else self.log.info
+            report('截图抓取及准备 %.0f ms，机器人收到指令至接口返回 %.0f ms，成功=%s，超过3秒=%s',
+                   (started-received)*1000, elapsed*1000, ok, elapsed > 3)
             if not ok:
-                await self._reply(message, '截图未确认送达，请稍后重试。', msg_seq=seq + 2)
+                await self._reply(message, '截图未确认送达，请稍后重试。上传耗时和失败原因已记录。', msg_seq=seq + 2)
             return
         parts = chunk_text(text)[0] if text else []
         for part in parts:
@@ -460,41 +484,53 @@ class QQService:
     async def _upload_and_send(
         self, openid: str, jpeg: bytes, caption: str = "", msg_id: str = "", msg_seq: int = 2, *, radiant=False
     ) -> bool:
-        from ..sources.radiant_shots import LIMIT, as_jpeg
-        # 大幅 PNG 经 base64 后上传时间过长；只压缩焕彩附件的内存副本。
-        retry = radiant and jpeg.startswith((b'\x89PNG', b'\xff\xd8'))
-        if retry and len(jpeg) > min(LIMIT, 1024 * 1024):
-            jpeg = await asyncio.to_thread(as_jpeg, jpeg)
+        from ..render.screenshot import for_upload, DIRECT_LIMIT
+        started = time.monotonic()
+        try:
+            if len(jpeg) > DIRECT_LIMIT:
+                jpeg = await asyncio.to_thread(for_upload, jpeg)
+        except (OSError, ValueError) as exc:
+            self.log.warning('图片准备失败：%s', type(exc).__name__)
+            return False
+        if not jpeg or len(jpeg) > DIRECT_LIMIT:
+            return False
+        prepared = time.monotonic()
         token = await self._tokens.get() if self._tokens else ""
         if not token or aiohttp is None:
             self.log.info("无 token，图片未发送（本地 mock 输出）")
             return False
         headers = {"Authorization": f"QQBot {token}", "Content-Type": "application/json"}
-        payload = {
-            "file_type": 1,
-            "file_data": base64.b64encode(jpeg).decode("ascii"),
-            "srv_send_msg": False,
-        }
-        file_info = ""
+        authorized = time.monotonic()
+        if self.status.mode != 'botpy' or not self._allowed_for_active(openid):
+            return False
+        # Base64 是 QQ 接口传输格式，解码后文件字节不变。直接拼固定 JSON，避免大字符串二次序列化。
+        filename = b'image.png' if jpeg.startswith(b'\x89PNG') else b'image.jpg'
+        payload = await asyncio.to_thread(lambda: b'{"file_type":1,"file_name":"' + filename +
+                                          b'","file_data":"' + base64.b64encode(jpeg) + b'","srv_send_msg":false}')
+        if self.status.mode != 'botpy' or not self._allowed_for_active(openid):
+            return False
+        if self._session is None or self._session.closed:
+            self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=12, connect=4))
+        session = self._session
+        uploading = time.monotonic()
         try:
-            if self.status.mode != "botpy" or not self._allowed_for_active(openid):
-                return False
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session:
-                async with session.post(API_BASE + f"/v2/users/{openid}/files", json=payload, headers=headers) as resp:
-                    body = await resp.text()
-                    if resp.status >= 300:
-                        self.log.warning('QQ 图片上传失败 %s', resp.status)
-                    else:
-                        data = json.loads(body or '{}')
-                        file_info = str(data.get('file_info') or '')
+            async with session.post(API_BASE + f'/v2/users/{openid}/files', data=payload, headers=headers) as resp:
+                body = await resp.text()
+                if resp.status >= 300:
+                    try:
+                        code = int(json.loads(body)['code'])
+                    except (KeyError, ValueError, TypeError, OverflowError):
+                        code = None
+                    self.log.warning('QQ 图片上传失败 HTTP %s，平台码 %s，%d 字节', resp.status, code, len(jpeg))
+                    return False
+                file_info = str(json.loads(body or '{}').get('file_info') or '')
         except Exception as exc:
             self.log.warning('QQ 图片上传异常：%s，%d 字节', type(exc).__name__, len(jpeg))
-            if not retry:
-                return False
-        if not file_info and retry:
-            # /files 不直接发消息；仅重试上传，不重试投递结果不确定的 /messages。
-            converted = await asyncio.to_thread(as_jpeg, jpeg, compact=True)
-            return await self._upload_and_send(openid, converted, caption, msg_id, msg_seq)
+            return False
+        finally:
+            self.log.info('图片适配 %.0f ms，鉴权 %.0f ms，封装 %.0f ms，上传 %.0f ms，%d 字节',
+                          (prepared-started)*1000, (authorized-prepared)*1000, (uploading-authorized)*1000,
+                          (time.monotonic()-uploading)*1000, len(jpeg))
         if not file_info:
             self.log.warning("QQ 图片上传未返回 file_info")
             return False
@@ -504,30 +540,32 @@ class QQService:
         if msg_id:
             message["msg_id"] = msg_id
             message["msg_seq"] = msg_seq
+        sending = time.monotonic()
         try:
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session:
-                async with session.post(API_BASE + f"/v2/users/{openid}/messages", json=message, headers=headers) as resp:
-                    body = await resp.text()
-                    if resp.status < 300:
-                        self.status.sent += 1
-                        return True
-                    self.log.warning("QQ 图片发送失败 %s：%s", resp.status, body[:200])
-                    # 40054005 = 同一 msg_id 下 msg_seq 冲突，改成主动消息再试一次
-                    if "40054005" in body or "去重" in body:
-                        message.pop("msg_id", None)
-                        message.pop("msg_seq", None)
-                        async with session.post(
-                            API_BASE + f"/v2/users/{openid}/messages", json=message, headers=headers
-                        ) as retry:
-                            if retry.status < 300:
-                                self.status.sent += 1
-                                self.log.info("图片已改用主动消息发送")
-                                return True
-                            self.log.warning("图片重试仍失败 %s：%s", retry.status, (await retry.text())[:200])
+            if self.status.mode != 'botpy' or not self._allowed_for_active(openid):
+                return False
+            url = API_BASE + f'/v2/users/{openid}/messages'
+            async with session.post(url, json=message, headers=headers) as resp:
+                body = await resp.text()
+                if resp.status < 300:
+                    self.status.sent += 1
+                    return True
+                self.log.warning('QQ 图片发送失败 HTTP %s', resp.status)
+                if '40054005' not in body and '去重' not in body:
                     return False
+            # 仅明确序号冲突时复用已上传的原图，不重复上传。
+            message.pop('msg_id', None)
+            message.pop('msg_seq', None)
+            async with session.post(url, json=message, headers=headers) as retry:
+                if retry.status < 300:
+                    self.status.sent += 1
+                    return True
+                return False
         except Exception as exc:
-            self.log.warning("QQ 图片发送异常：%s", exc)
+            self.log.warning('QQ 图片发送异常：%s', type(exc).__name__)
             return False
+        finally:
+            self.log.info('图片消息发送 %.0f ms', (time.monotonic()-sending)*1000)
 
     # -- mock 输出（开发/无凭据时）
     def _write_outbox(self, text: str, images: list[bytes] | None = None) -> None:

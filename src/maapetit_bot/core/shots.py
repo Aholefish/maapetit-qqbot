@@ -18,7 +18,7 @@ from ..win32 import capture as win_capture
 @dataclass
 class ShotResult:
     ok: bool
-    jpeg: bytes | None = None
+    jpeg: bytes | None = None  # 实时画面为 JPEG，宿主文件保留原始格式
     caption: str = ""
     reason: str = ""
     source: str = "none"  # screen | onerror | none
@@ -42,6 +42,7 @@ class ShotService:
         self.events = events
         self.shots = shots
         self.config = config_provider
+        self.slow_link: Callable[[], bool] = lambda: False
         self._lock = asyncio.Lock()
         self._cache: ShotResult | None = None
         self._cache_at = 0.0
@@ -85,18 +86,23 @@ class ShotService:
             if not result.ok or result.image is None:
                 return await asyncio.to_thread(self._fallback, result.reason or '抓帧失败')
 
+            slow = fresh and self.slow_link()
             def encode():
                 blank, why = post.is_blank(result.image)
-                return (None, why) if blank else (post.to_jpeg(result.image), '')
+                return (None, why) if blank else (post.to_jpeg(result.image, slow=slow), '')
 
             jpeg, why = await asyncio.to_thread(encode)
             if not jpeg:
                 return await asyncio.to_thread(self._fallback, why)
-            caption = f"📷 全屏画面 · {util.now_local():%H:%M:%S}（{result.image.width}×{result.image.height}）"
+            caption = f"📷 全屏画面 · {util.now_local():%H:%M:%S}（屏幕 {result.image.width}×{result.image.height}）"
             shot = ShotResult(True, jpeg=jpeg, caption=caption, source="screen", elapsed_ms=result.elapsed_ms,
                               captured_at=util.now_local().strftime("%Y-%m-%d %H:%M:%S"))
             self._failures = 0
-            await asyncio.to_thread(self._save, shot)
+            # 原图落盘和旧文件检查不阻塞实时发送。
+            if fresh:
+                asyncio.get_running_loop().run_in_executor(None, self._save, shot)
+            else:
+                await asyncio.to_thread(self._save, shot)
             shot.elapsed_ms = round((time.monotonic() - self._last_attempt) * 1000, 1)
             self._cache = shot
             self._cache_at = time.monotonic()
@@ -148,13 +154,13 @@ class ShotService:
         latest = self.shots.latest()
         if latest is None:
             return None
-        image = post.load_image(latest.image_path)
-        if image is None:
+        try:
+            jpeg = Path(latest.image_path).read_bytes()
+        except OSError:
             return None
-        blank, _ = post.is_blank(image)
-        if blank:
+        image = post.load_image(jpeg)
+        if image is None or post.is_blank(image)[0]:
             return None
-        jpeg = post.to_jpeg(image)
         caption = f"📷 任务失败现场（{latest.at:%m-%d %H:%M}）"
         if latest.reason:
             caption += f" · {latest.reason}"
@@ -165,7 +171,7 @@ class ShotService:
 
     def _save(self, shot: ShotResult) -> None:
         try:
-            target = settings.shots_dir() / f"shot-{time.strftime('%H%M%S')}.jpg"
+            target = settings.shots_dir() / f"shot-{time.time_ns()}.jpg"
             if shot.jpeg:
                 target.write_bytes(shot.jpeg)
             post.cleanup_shots(settings.shots_dir(), 24)

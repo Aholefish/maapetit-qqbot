@@ -1,4 +1,4 @@
-"""截图后处理：黑图/纯色检测、JPEG 体积上限。"""
+"""截图后处理：黑图/纯色检测、高质量 JPEG 与慢网尺寸。"""
 
 from PIL import Image
 
@@ -38,15 +38,19 @@ def test_realistic_image_passes():
     assert not blank
 
 
-def test_jpeg_under_limit_and_resized():
+def test_clear_jpeg_full_size_and_slow_link():
     image = Image.new("RGB", (4000, 2000), (20, 40, 80))
     for x in range(0, 4000, 3):
         for y in range(0, 2000, 3):
             image.putpixel((x, y), (x % 255, y % 255, 120))
-    data = post.to_jpeg(image, max_width=1600, quality=80)
-    assert len(data) <= 2 * 1024 * 1024
-    assert data[:2] == b"\xff\xd8"
-    assert Image.open(__import__("io").BytesIO(data)).width <= 1600
+    import io
+    data = post.to_jpeg(image)
+    assert len(data) <= post.DIRECT_LIMIT
+    with Image.open(io.BytesIO(data)) as decoded:
+        assert decoded.format == 'JPEG' and decoded.size == image.size
+    slow = post.to_jpeg(image, slow=True)
+    assert Image.open(io.BytesIO(slow)).size == (1600, 800)
+    assert len(slow) < len(data)
 
 
 def test_fingerprint_stable():

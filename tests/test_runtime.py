@@ -95,6 +95,22 @@ def test_no_session_not_idle(tmp_path):
         assert label in text and '没有任务在跑' not in text
 
 
+def test_slow_upload_does_not_cancel_image():
+    qq = QQService.__new__(QQService)
+    qq._tokens, qq.log = object(), Mock()
+    qq.handle_text = AsyncMock(return_value=NS(intent='screenshot', images=[b'image'], text='test'))
+    qq._reply = AsyncMock()
+    async def upload(*args, **kwargs):
+        await asyncio.sleep(1.9)
+        qq._reply.assert_awaited_once()
+        assert qq.slow_link()
+        return True
+    qq._upload_and_send = AsyncMock(side_effect=upload)
+    asyncio.run(qq._dispatch('owner', '/截图', NS(id='m')))
+    qq._upload_and_send.assert_awaited_once()
+    assert qq._reply.await_args.kwargs['msg_seq'] != qq._upload_and_send.await_args.kwargs['msg_seq']
+
+
 def test_screenshot_one_message():
     qq = QQService.__new__(QQService)
     qq._tokens, qq.log = object(), Mock()
