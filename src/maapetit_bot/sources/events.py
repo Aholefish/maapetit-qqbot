@@ -157,12 +157,20 @@ def classify(action: str, message: str) -> tuple[str, str]:
     if "失败现场" in text or "动作返回失败" in text:
         return "critical", "failure"
     # 带统计的收尾句（共抛竿 N 次 / 共完成 N 轮 / 渔获统计：…）一定是一次任务结束
-    if _SUMMARY_MARKERS.search(text):
+    if _SUMMARY_MARKERS.search(text) or (
+        action == 'MaaPetit_TreeChopping' and re.search(r'已停止[（(]共完成\s*\d+\s*处砍树点[）)]', text)
+    ):
         severe = any(m in text for m in _ABNORMAL_MARKERS)
         return ("critical" if severe else "info"), "session_end"
     if any(v in text for v in _SESSION_END_VERBS):
         # 只有停止语义、没有统计：先记为 soft stop，等收尾汇总句到达后再合并关闭
         return "info", "stopping"
+    # 0.3.0-beta.2 巡逻预判会在位移不确定时改用水域检查，不代表会话终止。
+    # 显式失败、停止与汇总已优先处理；保留其他致命标记和非巡逻事件的判定。
+    if (re.search(r'巡逻预判[：:]\s*镜头位移无法确认', text)
+            and not any(m in text for m in _CRITICAL_MARKERS if m != '无法')
+            and not any(m in text for m in _ABNORMAL_MARKERS)):
+        return 'info', 'progress'
     if any(m in text for m in _CRITICAL_MARKERS):
         return "critical", "failure"
     if any(m in text for m in _WARN_MARKERS):

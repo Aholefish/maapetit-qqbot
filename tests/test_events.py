@@ -95,6 +95,12 @@ def test_parse_session_summary_fields():
     assert record.abnormal is False
 
 
+def test_tree_stopped_summary():
+    from maapetit_bot.sources.events import classify
+    assert classify('MaaPetit_TreeChopping', '自动砍树已停止（共完成 61 处砍树点）。') == ('info', 'session_end')
+    assert classify('MaaPetit_TreeChopping', '自动砍树已停止。')[1] == 'stopping'
+
+
 def test_seed_real_logs(host_path):
     import pytest
 
@@ -121,8 +127,25 @@ def test_scan_history_real(host_path):
     records = scan_history(host_path / "debug" / "messages", since)
     if not records:
         pytest.skip("宿主已清理调试日志，历史会话改由账本提供")
-    assert any(r.catches > 0 for r in records)
     assert all(r.ended_at >= since for r in records)
+    # 日志可能只保留砍树等非钓鱼会话，或整场空竿。固定样例另行验证正数渔获。
+    assert all(r.catches >= 0 for r in records)
+    if any(r.fish for r in records):
+        assert any(r.catches > 0 for r in records)
+
+
+def test_scan_history_pond_fixture(tmp_path):
+    from datetime import datetime, timedelta
+    import json
+    now = datetime.now().astimezone()
+    path = tmp_path / now.strftime('%Y%m%d-123.log')
+    lines = [json.dumps(dict(timestamp=(now - timedelta(seconds=2-i)).isoformat(), pid=123,
+                             action='MaaPetit_InlandLakeFishing', message=text), ensure_ascii=False)
+             for i, text in enumerate(['开始鱼塘自动钓鱼……', '鱼塘巡逻预判：镜头位移无法确认，水域检查后提前量 (0.0,0.0)px。',
+                                       '鱼塘自动钓鱼已停止：共抛竿 3 次；渔获统计：沙丁鱼 ×2。'])]
+    path.write_text('\n'.join(lines) + '\n', encoding='utf8')
+    records = scan_history(tmp_path, now - timedelta(minutes=1))
+    assert len(records) == 1 and records[0].catches == 2 and not records[0].abnormal
 
 
 def test_poll_is_incremental(tmp_path):

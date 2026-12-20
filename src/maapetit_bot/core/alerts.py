@@ -572,6 +572,10 @@ class AlertEngine:
                 if not record.sent and images and done:
                     record.sent = await self.radiant_sender(text, None, delivered=done, radiant=True)
                 if record.sent:
+                    if images and any((recipient, 'image', 0) not in done
+                                      for recipient, part, _ in done if part == 'text'):
+                        record.detail = ('部分收件人附件发送失败' if any(p == 'image' for _, p, _ in done)
+                                         else '纯文字：附件发送失败')
                     self._radiant_parts.pop(key, None)
             elif sender is not None:
                 record.sent = bool(await sender(text, images))

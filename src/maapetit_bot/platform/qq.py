@@ -452,10 +452,10 @@ class QQService:
         self, openid: str, jpeg: bytes, caption: str = "", msg_id: str = "", msg_seq: int = 2, *, radiant=False
     ) -> bool:
         from ..sources.radiant_shots import LIMIT, as_jpeg
-        retry = radiant and jpeg.startswith(b'\x89PNG')
-        if retry and len(jpeg) > LIMIT:
+        # 大幅 PNG 经 base64 后上传时间过长；只压缩焕彩附件的内存副本。
+        retry = radiant and jpeg.startswith((b'\x89PNG', b'\xff\xd8'))
+        if retry and len(jpeg) > min(LIMIT, 1024 * 1024):
             jpeg = await asyncio.to_thread(as_jpeg, jpeg)
-            retry = False
         token = await self._tokens.get() if self._tokens else ""
         if not token or aiohttp is None:
             self.log.info("无 token，图片未发送（本地 mock 输出）")
@@ -479,10 +479,12 @@ class QQService:
                         data = json.loads(body or '{}')
                         file_info = str(data.get('file_info') or '')
         except Exception as exc:
-            self.log.warning("QQ 图片上传异常：%s", exc)
-            return False
+            self.log.warning('QQ 图片上传异常：%s，%d 字节', type(exc).__name__, len(jpeg))
+            if not retry:
+                return False
         if not file_info and retry:
-            converted = await asyncio.to_thread(as_jpeg, jpeg)
+            # /files 不直接发消息；仅重试上传，不重试投递结果不确定的 /messages。
+            converted = await asyncio.to_thread(as_jpeg, jpeg, compact=True)
             return await self._upload_and_send(openid, converted, caption, msg_id, msg_seq)
         if not file_info:
             self.log.warning("QQ 图片上传未返回 file_info")

@@ -2,7 +2,7 @@
 
 一个由 AI 自主编写的《星布谷地》本地 QQ 私聊机器人：手机随时查看 **MaaPetit** 的挂机状态、渔获统计与全屏截图，异常时主动告警。
 如果好用的话记得回来点个星星
-> 当前测试版本：**v1.1.1-beta5** · 适配 MaaPetit **0.3.0-beta.1** · Windows 10/11 x64 · Python 3.11+
+> 当前测试版本：**v1.1.1-beta6** · 适配 MaaPetit **0.3.0-beta.2** · Windows 10/11 x64 · Python 3.11+
 
 ![license](https://img.shields.io/badge/license-MIT-blue.svg)
 
@@ -194,7 +194,7 @@ powershell -ExecutionPolicy Bypass -File packaging\build.ps1
 
 控制台「版本更新」可离线查看随包附带的本版及历史日志。打开控制台时及保持打开期间每 6 小时检查一次 [GitHub Releases](https://github.com/Aholefish/maapetit-qqbot/releases)，手动检查最短间隔 1 分钟。在「版本更新」切换渠道后会自动保存并刷新最新发布说明。正式版渠道仅接收正式版提醒，测试版渠道同时接收预发布与正式版提醒。首次默认跟随安装版本，切换不会自动安装或降级。请从发布页手动下载安装包。
 
-每次打包前在 `CHANGELOG.md` 添加 `## [版本号] - 日期` 和更新内容，并同步程序、安装脚本版本。发布时创建对应的公开 GitHub Release，标签例如 `v1.1.1-beta5`，将本版更新日志复制到发布说明中，上传安装包。测试版勾选 Pre-release。仅推送提交或标签不会触发更新提示。
+每次打包前在 `CHANGELOG.md` 添加 `## [版本号] - 日期` 和更新内容，并同步程序、安装脚本版本。发布时创建对应的公开 GitHub Release，标签例如 `v1.1.1-beta6`，将本版更新日志复制到发布说明中，上传安装包。测试版勾选 Pre-release。仅推送提交或标签不会触发更新提示。
 
 > 安装脚本默认版本号在 `installer\MaaPetitQQBot.iss` 的 `AppVersion` 中维护，也可通过 ISCC `/DAppVersion=x.y.z` 覆盖。
 

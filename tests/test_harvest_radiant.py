@@ -180,15 +180,45 @@ def test_radiant_text_once():
     qq._active_send.assert_awaited_once()
 
 
-@pytest.mark.parametrize('oversize',[True,False])
-def test_jpeg_retry(monkeypatch,oversize):
+def test_pond_prediction_keeps_session(tmp_path):
+    from maapetit_bot.sources.events import classify
+    from maapetit_bot import util
+    from test_alerts import _engine
+    engine, sender, stream = _engine(tmp_path, Config())
+    action = 'MaaPetit_InlandLakeFishing'
+    at = util.now_local()
+    stream._ingest(Event(at, 1, action, '开始鱼塘自动钓鱼', kind='session_start'))
+    session = stream.current
+    for offset in ('0.0,0.0', '1.0,-2.0'):
+        text = f'鱼塘巡逻预判：镜头位移无法确认，水域检查后提前量 ({offset})px。'
+        severity, kind = classify(action, text)
+        assert (severity, kind) == ('info', 'progress')
+        event = Event(at, 1, action, text, severity=severity, kind=kind)
+        stream._ingest(event)
+        asyncio.run(engine.handle_new_events([event]))
+        assert not sender.messages and stream.current is session and session is not None
+    assert classify(action, text + '动作返回失败') == ('critical', 'failure')
+    assert classify(action, '无法连接游戏窗口') == ('critical', 'failure')
+
+
+@pytest.mark.parametrize('oversize, failure', [(True, ''), (False, 'reject'), (False, 'timeout'),
+                                              (True, 'timeout'), (True, 'persistent'), (False, 'send')])
+def test_jpeg_retry(monkeypatch,oversize, failure):
     from maapetit_bot.platform import qq
-    uploads = []
+    uploads, messages = [], []
     def post(url,json,headers):
         response = MagicMock()
+        response.status = 200
         if url.endswith('/files'):
             uploads.append(base64.b64decode(json['file_data']))
-        response.status = 415 if uploads[-1].startswith(b'\x89PNG') else 200
+            if failure == 'persistent' or (failure == 'timeout' and len(uploads) == 1):
+                raise asyncio.TimeoutError()
+            if failure == 'reject' and len(uploads) == 1:
+                response.status = 415
+        else:
+            messages.append(json)
+            if failure == 'send':
+                raise asyncio.TimeoutError()
         response.text = AsyncMock(return_value='{"file_info":"ok"}')
         ctx = MagicMock()
         ctx.__aenter__.return_value = response
@@ -201,8 +231,12 @@ def test_jpeg_retry(monkeypatch,oversize):
     service.status = NS(mode='botpy',sent=0)
     service._allowed_for_active = lambda x:True
     service.log = Mock()
-    assert asyncio.run(service._upload_and_send('a',png()+bytes(LIMIT if oversize else 0),radiant=True))
-    assert len(uploads) == (1 if oversize else 2) and uploads[-1].startswith(b'\xff\xd8')
+    result = asyncio.run(service._upload_and_send('a', png()+bytes(LIMIT if oversize else 0), radiant=True))
+    assert result == (failure not in ('persistent', 'send'))
+    assert len(messages) == (0 if failure == 'persistent' else 1)
+    assert len(uploads) == (1 if failure in ('', 'send') else 2)
+    if failure != 'send':
+        assert uploads[-1].startswith(b'\xff\xd8')
 
 
 def test_settings(temp_home):
