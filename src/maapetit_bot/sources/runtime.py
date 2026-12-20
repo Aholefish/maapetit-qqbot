@@ -1,0 +1,109 @@
+"""Read desktop runner lifecycle and completed run IDs, never gameplay diagnostics."""
+from dataclasses import dataclass
+from datetime import datetime
+import json
+import re
+
+
+@dataclass(frozen=True)
+class Runtime:
+    phase: str = 'unknown'
+    start: float = 0
+    finish: float = 0
+    outcome: str = ''
+    ids: tuple = ()
+
+
+def parse_runtime(text, rows, born, now):
+    # Host log timestamps use local time and have only second precision.
+    if not born or not isinstance(rows, list) or not text.endswith('\n'):
+        return Runtime()
+    start = submitted = finished = ready = 0
+    ids = ()
+    overlapping = False
+    for line in text.splitlines():
+        if not any(tag in line for tag in ('[App]', '[Task]', '[MAA]')):
+            continue
+        try:
+            stamp = datetime.fromisoformat(line[:19]).timestamp()
+        except ValueError:
+            continue
+        if stamp < int(born) or stamp > now + 1:
+            continue
+        kind = re.search(r'\[App\] .*state-changed.*kind:\s*([\w-]+)\s*$', line)
+        kind = kind[1] if kind else ''
+        if '[App] 加载完成, 项目: MaaPetit' in line and stamp - born < 120:
+            ready = stamp
+        if kind in ('preparing', 'resource-loading') or ('[Task]' in line and '开始执行任务, 数量:' in line):
+            if submitted and not finished:
+                overlapping = True
+            if not start or finished or submitted:
+                start, ids, submitted, finished = stamp, (), 0, 0
+        elif '[MAA] 任务已提交' in line or ('[Task]' in line and '任务已提交' in line):
+            match = re.search(r'(?:task_ids|taskIds):\s*\[([\d, ]+)\]\s*$', line)
+            if not match:
+                return Runtime()
+            new_ids = tuple(map(int, match[1].split(',')))
+            if submitted and not finished and new_ids != ids:
+                overlapping = True
+            if finished or not start:
+                start = stamp
+            ids, submitted, finished = new_ids, stamp, 0
+        elif kind in ('task-progress', 'running', 'paused', 'stopping'):
+            if finished or not start:
+                start, ids, finished = stamp, (), 0
+            submitted = stamp
+        elif kind and kind.startswith(('run-', 'task-')) and kind != 'run-finished':
+            # A new lifecycle marker must never leave an old idle state actionable.
+            if not start or finished:
+                ready, finished, start, ids, submitted = 0, 0, 0, (), 0
+        elif kind == 'run-finished':
+            finished = stamp
+    if overlapping:
+        return Runtime()
+    if start and not finished:
+        return Runtime('running' if submitted else 'preparing', start, ids=ids)
+    if finished:
+        if any((r.get('startedAt') or 0) / 1000 > finished + 1 for r in rows):
+            return Runtime()
+        for row in sorted(rows, key=lambda x: x['finishedAt'] or 0, reverse=True):
+            end = row['finishedAt'] / 1000
+            begin = row['startedAt'] / 1000
+            if not (born <= begin <= end <= now + 1 and -1 <= finished - end <= 10):
+                continue
+            if start and not begin - 2 <= start <= end:
+                continue
+            if ids and not set(ids).issuperset(t[0] for t in row['tasks']):
+                continue
+            if ids and not row['tasks']:
+                continue
+            if row['outcome'] in ('completed', 'stopped', 'failed'):
+                return Runtime('idle', begin, end, row['outcome'], ids)
+        return Runtime()
+    if ready and now - ready >= 2 and not any((r.get('startedAt') or 0) >= born * 1000 for r in rows):
+        return Runtime('idle')
+    return Runtime()
+
+
+def read_runtime(hub, proc, now):
+    path = hub.path('debug', 'client-main.log')
+    try:
+        born = getattr(proc, 'started_at', None)
+        if not born:
+            return Runtime()
+        with path.open('rb') as stream:
+            size = stream.seek(0, 2)
+            stream.seek(max(0, size - 1024 * 1024))
+            text = stream.read().decode('utf-8', errors='replace')
+        endpoint = hub.path('debug', 'debug_hud_endpoint.json')
+        if endpoint.exists() and endpoint.stat().st_mtime >= born:
+            if json.loads(endpoint.read_bytes()).get('pid') != proc.pid:
+                return Runtime()
+        runs = hub.path('config', 'runs.json')
+        rows = json.loads(runs.read_bytes()) if runs.exists() else []
+        result = parse_runtime(text, rows, born, now.timestamp())
+        if path.stat().st_size != size:
+            return Runtime()
+        return result
+    except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError):
+        return Runtime()

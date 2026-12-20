@@ -130,18 +130,51 @@ class AlertEngine:
         self.suppressed = 0
         self._mute_until = 0.0
 
+        self._stop_checks = {}
+        self._generation = 0
+        self._last_run = None
+
+    async def cancel_checks(self):
+        pending = list(self._stop_checks.values())
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+        self._stop_checks.clear()
+
+    async def _check_stop(self, event, label, generation, deadline, pids):
+        try:
+            await asyncio.sleep(max(0, deadline - time.monotonic()))
+            if generation != self._generation or not self.enabled or not self.config().alerts.task_stopped:
+                return
+            snap = await asyncio.to_thread(self.state.snapshot, max_age=0)
+            run = snap.runtime
+            if (len(pids) != 1 or tuple(snap.host_pids) != pids or run.phase != 'idle'
+                    or run.outcome != 'failed' or not run.start - 1 <= event.at.timestamp() <= run.finish + 2
+                    or abs(run.finish - event.at.timestamp()) > 90
+                    or generation != self._generation):
+                self._suppress('stopped', label, '未确认异常停止：' + run.phase)
+                return
+            await self._send(cards.alert_stopped(event, label, snap), None, kind='stopped',
+                             key=f'stop:{pids[0]}:{run.finish}', critical=True, stop_guard=(pids, generation, run.finish))
+        except Exception as exc:
+            self._suppress('stopped', label, '核实异常：' + type(exc).__name__)
+        finally:
+            self._stop_checks.pop(generation, None)
+
     # -- 事件入口
     async def handle_new_events(self, events: list[Event]) -> None:
         if not self.enabled:
             return
         cfg = self.config()
+        deadline = time.monotonic() + 5
         for event in events:
             label = self._label(event.action)
             previous = self._start_event
-            if event.kind in ("session_end", "failure", "stopping") and previous and previous.action == event.action:
+            if event.kind == 'session_end' and event.severity != 'critical' and previous and previous.action == event.action:
                 self._start_event = None
                 self._session_seen = ""
             if event.kind == "session_start":
+                self._generation += 1
                 from .state import task_category
                 if task_category(event.action) != 'fishing':
                     continue
@@ -168,9 +201,11 @@ class AlertEngine:
             if event.kind == "failure" or event.severity == "critical":
                 if not cfg.alerts.task_stopped:
                     continue
-                key = f"stop:{event.action}"
-                text = cards.alert_stopped(event, label, self.state.snapshot())
-                await self._send(text, None, kind="stopped", key=key, critical=True)
+                generation = self._generation
+                if generation not in self._stop_checks:
+                    pids = tuple(self.state.snapshot(max_age=0).host_pids)
+                    self._stop_checks[generation] = asyncio.create_task(
+                        self._check_stop(event, label, generation, deadline, pids))
                 continue
             if event.kind == "session_end":
                 # 任务正常结束：清掉该任务的失败计数标记
@@ -254,6 +289,23 @@ class AlertEngine:
                 return
         cfg = self.config()
         snap = self.state.snapshot()
+        # A failed run may close after the first candidate's five-second window.
+        run = getattr(snap, 'runtime', None)
+        if run and len(snap.host_pids) == 1:
+            previous = self._last_run
+            if run.phase != 'unknown':
+                self._last_run = (snap.host_pids[0], run)
+            if (previous and previous[0] == snap.host_pids[0] and previous[1].phase in ('preparing', 'running')
+                    and run.phase == 'idle' and run.outcome == 'failed' and cfg.alerts.task_stopped
+                    and run.start - 1 <= previous[1].start <= run.finish
+                    and self._generation not in self._stop_checks
+                    and f'stop:{snap.host_pids[0]}:{run.finish}' not in self._dedupe):
+                event = next((e for e in self.events.recent(50) if e.severity == 'critical'
+                              and run.start - 1 <= e.at.timestamp() <= run.finish + 2), None)
+                if event:
+                    await self.handle_new_events([event])
+        else:
+            self._last_run = None
         await self._tick_no_catch(snap)
         now = util.now_local()
         if cfg.daily_report_sent_on == now.date().isoformat():
@@ -514,6 +566,7 @@ class AlertEngine:
         snapshot=None,
         session_key: str = "",
         radiant_event: Event | None = None,
+        stop_guard=None,
     ) -> bool:
         cfg = self.config()
         now = util.now_local()
@@ -555,6 +608,13 @@ class AlertEngine:
                     detail = '纯文字：全屏不可用'
             except Exception as exc:
                 detail = ('纯文字：' if fallback else '') + f'截图失败：{type(exc).__name__}'
+        if stop_guard:
+            check = await asyncio.to_thread(self.state.snapshot, max_age=0)
+            if (not self.enabled or not self.config().alerts.task_stopped or check.runtime.phase != 'idle'
+                    or (tuple(check.host_pids), self._generation, check.runtime.finish) != stop_guard):
+                return False
+            if not self.config().ui.screenshot_enabled:
+                images = None
         record = AlertRecord(now, kind, text, detail=detail, intent=session_key)
         if session_key and kind in ('status_start', 'status_periodic'):
             record = self._claim_status(record, text, detail) if session_key not in self._dedupe else None

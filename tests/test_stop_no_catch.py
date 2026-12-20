@@ -18,7 +18,9 @@ from test_alerts import _engine
 @pytest.fixture
 def running(monkeypatch):
     e, cfg, snap, send = engine(monkeypatch)
-    snap.current = NS(pid=1, action='fish', started_at=util.now_local())
+    from maapetit_bot.sources.runtime import Runtime
+    snap.runtime = Runtime('running')
+    snap.current = NS(pid=57, action='fish', started_at=util.now_local())
     cfg.ui.remote_stop_enabled = True
     return e, cfg, snap, send
 
@@ -30,7 +32,10 @@ def test_stop(running, cmd):
     assert asyncio.run(e.handle(cmd, 'owner')).text == STOP_DEGRADE
     send.assert_not_called()
     cfg.ui.remote_stop_enabled = True
-    send.side_effect = lambda key: setattr(snap, 'current', None)
+    def stopped(key):
+        snap.current = None
+        snap.runtime = NS(phase='idle', finish=util.now_local().timestamp())
+    send.side_effect = stopped
     assert '已确认' in asyncio.run(e.handle(cmd, 'owner')).text
     send.assert_called_once_with('F11')
 

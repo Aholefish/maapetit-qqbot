@@ -52,6 +52,18 @@ def _event(message, action="MaaPetit_AutoCook", severity="critical", kind="failu
     )
 
 
+async def confirmed_failure(engine, events):
+    from unittest.mock import patch, AsyncMock
+    from types import SimpleNamespace as NS
+    from maapetit_bot.sources.runtime import Runtime
+    t = events[0].at.timestamp()
+    snap = NS(runtime=Runtime('idle', t-30, t, 'failed'), host_pids=[42], current=None, today_minutes=0)
+    with patch.object(engine.state, 'snapshot', return_value=snap), patch('asyncio.sleep', new_callable=AsyncMock) as delay:
+        await engine.handle_new_events(events)
+        await asyncio.gather(*engine._stop_checks.values())
+        assert 4.5 < delay.await_args.args[0] <= 5
+
+
 def test_critical_failure_alerts_once(tmp_path):
     cfg = settings.Config()
     engine, sender, _ = _engine(tmp_path, cfg)
@@ -59,8 +71,8 @@ def test_critical_failure_alerts_once(tmp_path):
     async def run():
         message = '失败现场：{"stage": "coastal_hidden_hud_stuck", "reason": "主界面工具栏持续被未知界面遮挡"}'
         event = _event(message, action="MaaPetit_CoastalFishing")
-        await engine.handle_new_events([event])
-        await engine.handle_new_events([event])
+        await confirmed_failure(engine, [event, event])
+        await confirmed_failure(engine, [event])
         assert len(sender.messages) == 1
         assert "已停止" in sender.messages[0][0]
         assert "失败现场" in sender.messages[0][0]
@@ -112,7 +124,7 @@ def test_quiet_hours_suppress_non_critical(tmp_path):
             '失败现场：{"stage": "coastal_hidden_hud_stuck", "reason": "主界面被遮挡"}',
             action="MaaPetit_CoastalFishing",
         )
-        await engine.handle_new_events([critical])
+        await confirmed_failure(engine, [critical])
         assert len(sender.messages) == 1
 
     asyncio.run(run())

@@ -447,7 +447,8 @@ class EventStream:
             self.dropped += 1
             return
         # 连续完全相同的进度消息折叠（如"检测到鱼线仍处于抛出状态"）
-        if self.ring and self.ring[-1].action == event.action and self.ring[-1].message == event.message:
+        if (self.ring and event.kind == 'progress' and self.ring[-1].pid == event.pid
+                and self.ring[-1].action == event.action and self.ring[-1].message == event.message):
             self.dropped += 1
             last = self.ring[-1]
             last.at = event.at
@@ -476,7 +477,7 @@ class EventStream:
             return
         if self.current is None:
             return
-        if event.action != self.current.action:
+        if event.action != self.current.action or event.pid != self.current.pid:
             return
         self.current.last_event_at = event.at
         self.current.last_message = event.message
@@ -498,7 +499,8 @@ class EventStream:
             self.current.cooking_rounds = max(
                 self.current.cooking_rounds, int(round_match.group(1))
             )
-        if event.kind == "session_end" or event.kind == "failure":
+        # A diagnostic is not proof that the host has stopped.
+        if event.kind == 'session_end' and event.severity != 'critical':
             record = parse_session_summary(
                 event.action, event.message, event.at, self.current.started_at
             )
@@ -653,7 +655,7 @@ def scan_history(messages_dir: Path, since: datetime, now: datetime | None = Non
                 if kind == "session_start":
                     open_sessions[action] = at
                     pending_stops.pop(action, None)
-                elif kind in ("session_end", "failure"):
+                elif kind == 'session_end':
                     started = open_sessions.pop(action, None)
                     record = parse_session_summary(action, message, at, started)
                     if not record.reason and action in pending_stops:

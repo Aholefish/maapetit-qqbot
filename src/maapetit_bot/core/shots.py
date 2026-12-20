@@ -47,7 +47,6 @@ class ShotService:
         self._cache_at = 0.0
         self._last_attempt = 0.0
         self._failures = 0
-        self._last_fingerprint: bytes | None = None
         self.last_result: ShotResult | None = None
         self.total = 0
         self.failed = 0
@@ -58,9 +57,13 @@ class ShotService:
             return self._done(
                 ShotResult(False, reason="截图功能已在控制台关闭", source="none"), cache=False
             )
-        now = time.monotonic()
+        requested = time.monotonic()
         async with self._lock:
             now = time.monotonic()
+            if not force and not self.config().ui.screenshot_enabled:
+                return self._done(ShotResult(False, reason='截图功能已在控制台关闭'), cache=False)
+            if fresh and self._cache and self._cache_at >= self._last_attempt >= requested:
+                return self._cache
             if (
                 self._cache
                 and self._cache.jpeg
@@ -69,30 +72,32 @@ class ShotService:
             ):
                 return self._cache
 
-            interval = max(1, cfg.ui.screenshot_min_interval_sec)
+            # A fresh manual/incident frame must not queue behind the periodic throttle.
+            interval = 0 if fresh or force else max(1, cfg.ui.screenshot_min_interval_sec)
             wait = interval - (now - self._last_attempt)
             if wait > 0:
-                await asyncio.sleep(min(wait, interval))
+                return self._done(ShotResult(False, reason=f'截图限频，请在 {wait:.1f} 秒后重试'), cache=False)
 
             self._last_attempt = time.monotonic()
             # 全屏抓取：GDI BitBlt 屏幕 DC，不依赖游戏窗口、不含 FramePool
             result = await asyncio.to_thread(win_capture.capture_screen)
             self.total += 1
             if not result.ok or result.image is None:
-                return self._fallback(result.reason or "抓帧失败")
+                return await asyncio.to_thread(self._fallback, result.reason or '抓帧失败')
 
-            blank, why = post.is_blank(result.image)
-            if blank:
-                return self._fallback(why)
+            def encode():
+                blank, why = post.is_blank(result.image)
+                return (None, why) if blank else (post.to_jpeg(result.image), '')
 
-            # 与上一帧完全相同仅作记录：游戏静帧是正常现象，不据此判失败
-            self._last_fingerprint = post.fingerprint(result.image)
-            jpeg = post.to_jpeg(result.image)
+            jpeg, why = await asyncio.to_thread(encode)
+            if not jpeg:
+                return await asyncio.to_thread(self._fallback, why)
             caption = f"📷 全屏画面 · {util.now_local():%H:%M:%S}（{result.image.width}×{result.image.height}）"
             shot = ShotResult(True, jpeg=jpeg, caption=caption, source="screen", elapsed_ms=result.elapsed_ms,
                               captured_at=util.now_local().strftime("%Y-%m-%d %H:%M:%S"))
             self._failures = 0
-            self._save(shot)
+            await asyncio.to_thread(self._save, shot)
+            shot.elapsed_ms = round((time.monotonic() - self._last_attempt) * 1000, 1)
             self._cache = shot
             self._cache_at = time.monotonic()
             return self._done(shot)

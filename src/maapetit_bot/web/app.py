@@ -159,7 +159,9 @@ class WebConsole:
                 "host": {"alive": snap.host_alive, "pids": snap.host_pids},
                 "qq": k.qq.status.as_dict(),
                 "task": {
-                    "running": current is not None,
+                    "running": snap.runtime.phase == 'running',
+                    "phase": snap.runtime.phase,
+                    "has_detail": current is not None,
                     "label": snap.current_label,
                     "elapsed_minutes": round(snap.elapsed_seconds / 60, 1),
                     "limit_minutes": snap.limit_minutes,

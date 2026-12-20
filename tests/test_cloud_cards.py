@@ -96,7 +96,7 @@ def test_periodic_and_status(tmp_path, monkeypatch):
     Image.new('RGB',(320,180),'#ff0022').save(frame,'JPEG')
     shots = SimpleNamespace(capture=AsyncMock(return_value=ShotResult(True,frame.getvalue(),source='screen')))
     snap = SimpleNamespace(current=SimpleNamespace(action='MaaPetit_CoastalFishing',started_at=util.now_local()))
-    monkeypatch.setattr(alerts.state,'snapshot',lambda: snap)
+    monkeypatch.setattr(alerts.state,'snapshot',lambda **kw: snap)
     monkeypatch.setattr(alerts.state,'round_stats',_round)
     monkeypatch.setattr('maapetit_bot.render.cards.status_card',lambda s:'当前任务')
     engine = CommandEngine.__new__(CommandEngine)

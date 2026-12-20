@@ -91,7 +91,8 @@ def test_stopped_screenshot(tmp_path, mode):
         capture.side_effect = OSError('failed')
     a.shots = SimpleNamespace(capture=capture)
     event = _event('失败现场：主界面被遮挡', action='MaaPetit_CoastalFishing')
-    asyncio.run(a.handle_new_events([event, event]))
+    from test_alerts import confirmed_failure
+    asyncio.run(confirmed_failure(a, [event, event]))
     (text, images), = sender.messages
     assert '发「日志」看详情' in text and '发「截图」' not in text
     assert images == ([b'frame'] if mode == 'ok' else None)

@@ -316,6 +316,15 @@ class QQService:
             return
         text = getattr(reply, "text", str(reply))
         images = list(getattr(reply, "images", []) or [])
+        if getattr(reply, 'intent', '') == 'screenshot' and len(images) == 1 and self._tokens:
+            started = time.monotonic()
+            ok = await self._upload_and_send(openid, images[0], caption=text,
+                                             msg_id=getattr(message, 'id', ''), msg_seq=seq + 1)
+            self.log.info('截图上传及发送：%d 字节，%.0f ms，成功=%s', len(images[0]),
+                          (time.monotonic() - started) * 1000, ok)
+            if not ok:
+                await self._reply(message, '截图未确认送达，请稍后重试。', msg_seq=seq + 2)
+            return
         parts = chunk_text(text)[0] if text else []
         for part in parts:
             seq += 1

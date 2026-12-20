@@ -68,7 +68,7 @@ class CommandEngine:
         self.last_routes: list[Route] = []
         self._start_lock = asyncio.Lock()
         self._last_start_at = 0.0
-        self._stop_lock = asyncio.Lock()
+        self._stop_lock = self._start_lock  # Do not overlap opposing hotkey requests.
         self._last_stop_at = None
 
     async def handle(self, text: str, conv_id: str = "default") -> Reply:
@@ -139,28 +139,23 @@ class CommandEngine:
         reply.confidence = routed.confidence
         return self._reply(conv_id, reply, routed.matched)
 
-    def _start_gate(self, conv_id: str) -> tuple[str, tuple[int, ...]]:
+    async def _start_gate(self, conv_id: str) -> tuple[str, tuple[int, ...]]:
         cfg = self.config()
         if not cfg.is_allowed(openid=conv_id):
             return '启动仅允许白名单 QQ 私聊使用。', ()
         if cfg.ui.remote_start_enabled is not True:
             return '启动功能未开启，请先在本机控制台配置开始任务快捷键。', ()
-        snap = self.state.snapshot(max_age=0)
+        snap = await asyncio.to_thread(self.state.snapshot, max_age=0)
         pids = tuple(sorted(snap.host_pids))
         if not snap.host_alive or len(pids) != 1:
             return '宿主未运行或存在多个宿主，未发送快捷键。', ()
-        # 不采用 snapshot 中可能因超时被隐藏的 current。
-        if snap.current or self.events.current:
-            return '宿主正在运行任务，禁止发送快捷键。', ()
-        # 终止事件可能在机器人启动前已经写入日志，或因日志轮转不在内存 ring 中。
-        # 空闲状态应以实时会话状态和账本 running 会话为准，不能要求必须找到内存里的 session_end。
-        health = next((h for h in self.hub.health() if h.key == 'events'), None)
-        if health is not None and not health.ok:
-            return '事件源当前不可用，无法确认宿主任务状态，未发送快捷键。', ()
-        ledger = self.history.ledger
-        raw = ledger.doc()
-        if raw is None or any(s.get('status') == 'running' for _, s in ledger._scan(raw)):
-            return '账本不可用或仍有运行中会话，未发送快捷键。', ()
+        if snap.runtime.phase != 'idle':
+            if snap.runtime.phase in ('preparing', 'running'):
+                return '宿主正在运行或准备任务，禁止发送快捷键。', ()
+            return '无法确认宿主自动流空闲，未发送快捷键。', ()
+        cfg = self.config()
+        if not cfg.is_allowed(openid=conv_id) or cfg.ui.remote_start_enabled is not True:
+            return '启动权限或配置已变化，未发送快捷键。', ()
         return '', pids
 
     async def _remote_start(self, conv_id: str) -> Reply:
@@ -169,12 +164,12 @@ class CommandEngine:
         async with self._start_lock:
             if self._last_start_at and time.monotonic() - self._last_start_at < 8:
                 return Reply('启动请求冷却中，请等待 8 秒后再试，未重复发送。')
-            error, pids = self._start_gate(conv_id)
+            error, pids = await self._start_gate(conv_id)
             if error:
                 return Reply(error)
             hotkey = self.config().ui.remote_start_hotkey
             await asyncio.sleep(0.3)
-            error, fresh_pids = self._start_gate(conv_id)
+            error, fresh_pids = await self._start_gate(conv_id)
             if error or fresh_pids != pids or hotkey != self.config().ui.remote_start_hotkey:
                 return Reply(error or '宿主或配置发生变化，已取消启动。')
             self._last_start_at = time.monotonic()
@@ -187,13 +182,14 @@ class CommandEngine:
                 snap = self.state.snapshot(max_age=0)
                 if tuple(sorted(snap.host_pids)) != pids:
                     break
-                if snap.current and snap.current.pid == pids[0]:
-                    return Reply(f'已确认宿主开始任务 · {snap.current_label}')
+                if snap.runtime.phase == 'running':
+                    return Reply('已确认宿主开始任务' + (f' · {snap.current_label}' if snap.current_label else ''))
             return Reply('开始任务快捷键已发送一次，暂未确认任务启动。请检查宿主全局快捷键、当前自动流及权限，机器人不会自动重发。')
 
     # ---------------------------------------------------------- 各指令
     async def _status(self) -> Reply:
-        reply = Reply(cards.status_card(self.state.snapshot()), intent='status')
+        snap = await asyncio.to_thread(self.state.snapshot, max_age=0)
+        reply = Reply(cards.status_card(snap), intent='status')
         if self.shots is None or not self.config().ui.screenshot_enabled:
             return reply
         try:
@@ -212,8 +208,8 @@ class CommandEngine:
         return Reply(text)
 
     async def _screenshot(self, routed: Route) -> Reply:
-        shot = await self.shots.capture()
-        if shot.ok and shot.jpeg:
+        shot = await self.shots.capture(fresh=True)
+        if shot.ok and shot.jpeg and self.config().ui.screenshot_enabled:
             return Reply(shot.caption, images=[shot.jpeg], intent="screenshot")
         return Reply(shot.caption or shot.reason, intent="screenshot")
 
@@ -392,9 +388,10 @@ class CommandEngine:
             if self.events.current or raw is None or any(s.get('status') == 'running' for _, s in ledger._scan(raw)):
                 return uncertain, None
             return '当前没有正在运行的任务，无需停止。', None
-        if task.pid != snap.host_pids[0] or not task.action or not task.started_at:
+        if snap.runtime.phase != 'running' or not task.action or not task.started_at:
             return uncertain, None
-        return '', (task.pid, task.action, task.started_at, cfg.ui.remote_stop_hotkey)
+        return '', (snap.host_pids[0], task.action, task.started_at, cfg.ui.remote_stop_hotkey,
+                    task.pid, snap.runtime.start, snap.runtime.ids)
 
     async def _stop(self, conv_id: str, routed: Route) -> Reply:
         from .router import ALIASES
@@ -426,7 +423,7 @@ class CommandEngine:
                 snap = self.state.snapshot(max_age=0)
                 if not snap.host_alive or tuple(snap.host_pids) != (target[0],):
                     break
-                if snap.current is None:
+                if snap.runtime.phase == 'idle' and snap.runtime.finish >= target[5]:
                     return Reply('已确认宿主任务已停止。')
             return Reply('停止快捷键已发送一次，暂未确认任务停止。请检查宿主全局快捷键、当前自动流及权限，机器人不会自动重发。')
 

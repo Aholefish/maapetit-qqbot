@@ -372,6 +372,15 @@ def _doctor() -> int:
     hub = SourceHub(cfg.host_path or ".")
     events = EventStream(hub)
     seeded = events.seed()
+    from .sources.runtime import read_runtime
+    from .win32.processes import host_processes
+    from datetime import datetime
+    hosts = host_processes()
+    if len(hosts) == 1:
+        run = read_runtime(hub, hosts[0], datetime.now().astimezone())
+        print(f'自动流状态：{run.phase} · 任务编号 {run.ids} · 结果 {run.outcome or "—"}')
+    else:
+        print('自动流状态：无法确定唯一宿主')
     StatsSource(hub).load()
     HostConfigSource(hub).load()
     ShotsSource(hub).latest()

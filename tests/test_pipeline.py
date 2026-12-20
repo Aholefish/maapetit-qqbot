@@ -70,7 +70,17 @@ def test_event_to_alert_to_outbox(tmp_path, temp_home):
         new_events = events.poll()
         assert new_events, "应读到新增失败事件"
         assert new_events[0].severity == "critical"
-        await alerts.handle_new_events(new_events)
+        from unittest.mock import patch, AsyncMock
+        from maapetit_bot.win32.processes import HostProcess
+        (host / 'config').mkdir(exist_ok=True)
+        (host / 'config/runs.json').write_text(json.dumps([dict(startedAt=int(start.timestamp()*1000),
+            finishedAt=int(now.timestamp()*1000), outcome='failed', tasks=[[7, 'Failed']])]))
+        (host / 'debug/client-main.log').write_text(
+            f'{start:%Y-%m-%d %H:%M:%S} INFO [MAA] 任务已提交, taskIds: [7]\n'
+            f'{now:%Y-%m-%d %H:%M:%S} DEBUG [App] 收到 state-changed, kind: run-finished\n', encoding='utf8')
+        with patch('maapetit_bot.core.state.processes.host_processes', return_value=[HostProcess(42, 'MaaPetit.exe', start.timestamp()-30)]), patch('asyncio.sleep', new_callable=AsyncMock):
+            await alerts.handle_new_events(new_events)
+            await asyncio.gather(*alerts._stop_checks.values())
         outbox = temp_home / "data" / "logs" / "mock-outbox.log"
         assert outbox.exists()
         content = outbox.read_text(encoding="utf-8")

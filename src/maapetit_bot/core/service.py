@@ -110,6 +110,7 @@ class Kernel:
 
     async def rebuild(self) -> dict[str, object]:
         """配置变更后重建数据源与网关（向导保存、宿主路径修改）。"""
+        await self.alerts.cancel_checks()
         was_running = self._qq_running
         await self.qq.stop()
         self._qq_running = False
@@ -193,6 +194,7 @@ class Kernel:
         self._stop.set()
 
     async def shutdown(self) -> None:
+        await self.alerts.cancel_checks()
         self.log.info("正在退出内核…")
         try:
             await self.qq.stop()
@@ -312,7 +314,8 @@ class Kernel:
                 "host_alive": snap.host_alive,
                 "qq_connected": self.qq.status.connected,
                 "qq_mode": self.qq.status.mode,
-                "task": snap.current_label if snap.current else "",
+                "task": snap.current_label or {'running': '运行中', 'preparing': '准备中'}.get(snap.runtime.phase, ''),
+                "task_phase": snap.runtime.phase,
                 "mock": self.force_mock,
             }
             (settings.data_dir() / "status.json").write_text(

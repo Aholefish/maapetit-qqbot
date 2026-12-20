@@ -15,7 +15,7 @@ def is_blank(image: Image.Image, tolerance: int = 3) -> tuple[bool, str]:
     if width < 8 or height < 8:
         return True, "尺寸异常"
     # 用 RGB 三通道统计：避免"红蓝对比强但灰度接近"的画面被误判为纯色
-    small = image.convert("RGB").resize((32, 18))
+    small = image.resize((32, 18), Image.Resampling.BOX).convert('RGB')
     stat = ImageStat.Stat(small)
     means = stat.mean
     stds = stat.stddev
@@ -37,22 +37,22 @@ def fingerprint(image: Image.Image) -> bytes:
 def to_jpeg(
     image: Image.Image,
     max_width: int = 2560,
-    quality: int = 94,
-    max_bytes: int = 3 * 1024 * 1024,
+    quality: int = 82,
+    max_bytes: int = 768 * 1024,
 ) -> bytes:
-    """尽量保留原始分辨率与细节：仅当超宽才缩放，质量从 94 起，按体积上限逐级下调。"""
+    """快速编码桌面画面，优先减少上传字节和重复编码。"""
     if image.width > max_width:
         ratio = max_width / image.width
         image = image.resize((max_width, max(1, int(image.height * ratio))), Image.LANCZOS)
-    current_quality = quality
-    data = b""
-    for _ in range(8):
+    for current_quality in (quality, min(quality, 72)):
         buffer = io.BytesIO()
-        image.save(buffer, format="JPEG", quality=current_quality, subsampling=0, optimize=True)
+        image.save(buffer, format='JPEG', quality=current_quality, subsampling=2)
         data = buffer.getvalue()
         if len(data) <= max_bytes:
             return data
-        current_quality = max(70, current_quality - 4)
+        if current_quality == quality:
+            image = image.copy()
+            image.thumbnail((1280, 1080), Image.Resampling.BILINEAR)
     return data
 
 

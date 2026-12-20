@@ -13,6 +13,7 @@ from .. import util
 from ..sources import EventStream, FishingStats, HistoryIndex, HostConfigSource, PerfSource, SourceHub, StatsSource
 from ..sources.events import Event, SessionState, action_label, task_category
 from ..win32 import processes
+from ..sources.runtime import Runtime, read_runtime
 
 STALE_SESSION_MINUTES = 20
 
@@ -80,6 +81,7 @@ class Snapshot:
     today_minutes: float
     today_success_rate: float | None
     health_warning: str
+    runtime: Runtime = field(default_factory=Runtime)
     qq_connected: bool = False
     source_health: list[dict[str, Any]] = field(default_factory=list)
 
@@ -109,6 +111,9 @@ class LiveState:
     def round_stats(self, max_age: float = 1.0) -> RoundStats:
         snap = self.snapshot(max_age)
         if not snap.current:
+            if snap.host_alive and snap.runtime.phase != 'idle':
+                return RoundStats(active=False, issue={'running': '宿主任务运行中，等待本轮明细',
+                    'preparing': '宿主正在准备任务'}.get(snap.runtime.phase, '暂时无法确认任务状态'))
             return RoundStats(active=False)
         current = snap.current
         candidates = []
@@ -196,12 +201,16 @@ class LiveState:
             host_procs = processes.host_processes()
             host_alive = bool(host_procs)
             current = self.events.current
-            # 宿主已退出，或超过 20 分钟没有任何任务事件：不再当作"正在运行"
-            # （钓鱼类任务事件密集，长时间静默基本等于已停止）
-            if current and (
-                not host_alive
-                or (now - current.last_event_at) > timedelta(minutes=STALE_SESSION_MINUTES)
-            ):
+            runtime = read_runtime(self.hub, host_procs[0], now) if len(host_procs) == 1 else Runtime()
+            born = (getattr(host_procs[0], 'started_at', None) or 0) if len(host_procs) == 1 else 0
+            if (current and runtime.phase == 'idle' and current.started_at.timestamp() > runtime.finish
+                    and current.started_at.timestamp() >= born):
+                # Agent started a new task before the desktop log caught up.
+                runtime = Runtime()
+            if current and (len(host_procs) != 1 or runtime.phase in ('idle', 'preparing')
+                            or (runtime.start and current.started_at.timestamp() < runtime.start - 2)
+                            or current.started_at.timestamp() < born
+                            or (runtime.phase == 'unknown' and now - current.last_event_at > timedelta(minutes=STALE_SESSION_MINUTES))):
                 current = None
             perf_today = self.perf.summary(1, now)
             tasks = self._task_status(host, current)
@@ -218,6 +227,7 @@ class LiveState:
                 at=now,
                 host_alive=host_alive,
                 host_pids=[p.pid for p in host_procs],
+                runtime=runtime,
                 current=current,
                 current_label=label,
                 elapsed_seconds=(now - current.started_at).total_seconds() if current else 0.0,

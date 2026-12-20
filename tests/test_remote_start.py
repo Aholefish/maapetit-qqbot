@@ -53,7 +53,8 @@ def engine(monkeypatch):
     events = NS(current=None, last_event=lambda: terminal, recent=lambda *a: [terminal])
     hub = NS(health=lambda: [NS(key='events', ok=True)])
     ledger = NS(doc=lambda: {'days': {}}, _scan=lambda raw: [])
-    snap = NS(host_pids=[1], host_alive=True, current=None, current_label='钓鱼')
+    from maapetit_bot.sources.runtime import Runtime
+    snap = NS(host_pids=[1], host_alive=True, current=None, current_label='钓鱼', runtime=Runtime('idle'))
     state = NS(snapshot=lambda **kw: snap)
     e = CommandEngine(hub, events, None, None, None, NS(ledger=ledger), state, None, lambda: cfg)
     send = Mock()
@@ -98,14 +99,14 @@ def test_change_and_confirmation(monkeypatch):
     def snapshot(**kw):
         calls.append(1)
         if len(calls) == 2:
-            snap.current = NS(pid=1)
+            snap.runtime = NS(phase='running')
         return snap
     e.state.snapshot = snapshot
     reply = asyncio.run(e.handle('/启动', 'owner'))
     send.assert_not_called()
     assert '正在运行' in reply.text
     e, _, snap, send = engine(monkeypatch)
-    send.side_effect = lambda key: setattr(snap, 'current', NS(pid=1))
+    send.side_effect = lambda key: setattr(snap, 'runtime', NS(phase='running'))
     reply = asyncio.run(e.handle('/启动', 'owner'))
     assert '已确认宿主开始任务' in reply.text
     send.assert_called_once()
@@ -146,7 +147,8 @@ def test_start_rejected(monkeypatch, case):
     owner, text = 'owner', '/启动'
     if case == 'disabled': cfg.ui.remote_start_enabled = False
     if case == 'outsider': owner = 'unknown'
-    if case == 'running': snap.current = NS(pid=1)
+    if case == 'running': snap.runtime = NS(phase='running')
+    if case in ('stale', 'ledger'): snap.runtime = NS(phase='unknown')
     if case == 'stale': e.events.current = NS(pid=1)
     if case == 'offline': snap.host_alive = False
     if case == 'multiple': snap.host_pids = [1, 2]

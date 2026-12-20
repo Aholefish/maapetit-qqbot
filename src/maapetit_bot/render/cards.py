@@ -53,7 +53,15 @@ def status_card(snap: Snapshot) -> str:
         return "\n".join(lines)
 
     if not snap.current:
-        lines.append("😴 当前没有任务在跑")
+        state = snap.runtime.phase
+        if state == 'running':
+            lines.append('宿主任务运行中，暂未取得任务明细')
+        elif state == 'preparing':
+            lines.append('宿主正在准备任务')
+        elif state == 'idle':
+            lines.append('当前没有任务在跑（宿主空闲）')
+        else:
+            lines.append('暂时无法确认任务状态，未判定为停止')
         last = snap.session_events[0] if snap.session_events else None
         if last:
             lines.append("")
@@ -63,7 +71,10 @@ def status_card(snap: Snapshot) -> str:
 
     current = snap.current
     icon = _task_icon(current.action)
-    lines.append(f"{icon} {snap.current_label} 运行中")
+    if getattr(getattr(snap, 'runtime', None), 'phase', '') == 'unknown':
+        lines.append(f'{icon} {snap.current_label} · 近期有任务记录，当前状态待确认')
+    else:
+        lines.append(f"{icon} {snap.current_label} 运行中")
     lines.append("")
     elapsed = util.fmt_duration(snap.elapsed_seconds)
     if snap.limit_minutes:
@@ -277,6 +288,8 @@ def daily_fishing_text(day, prev_day=None, title: str = "今日", profit=None) -
 
 def round_text(round_stats) -> str:
     if getattr(round_stats, "issue", ""):
+        if not getattr(round_stats, 'active', False):
+            return '本轮 · ' + round_stats.issue
         return f"本轮 · 已跑 {util.fmt_duration(round_stats.elapsed_seconds)} · {round_stats.issue}"
     category = getattr(round_stats, "category", "fishing")
     active = getattr(round_stats, "active", False)

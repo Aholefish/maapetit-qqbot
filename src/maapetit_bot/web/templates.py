@@ -256,7 +256,7 @@ CONSOLE_HTML = """<!DOCTYPE html>
           <option value="off">不显示</option>
         </select>
       </label>
-      <label class="field">截图最小间隔（秒）<input id="s-shot-interval" type="number" min="8" max="120"></label>
+      <label class="field">常规截图最小间隔（秒，手动截图和新鲜帧除外）<input id="s-shot-interval" type="number" min="8" max="120"></label>
       <label class="field">截图复用缓存（秒）<input id="s-shot-cache" type="number" min="5" max="120"></label>
       <label class="field">日志保留（天）<input id="s-retention" type="number" min="3" max="90"></label>
     </div>
@@ -371,16 +371,17 @@ async function refresh(){
     $('c-events').textContent = s.today.events ?? '—';
     $('c-fish').textContent = s.stats?.ok ? s.stats.catches.toLocaleString()+' 条' : '—';
     $('fish-note').textContent = s.stats?.ok ? `金 ${s.stats.gold}  ·  紫 ${s.stats.purple}` : (s.stats?.detail || '暂无账本数据');
-    $('c-task').textContent = s.task.label || '空闲';
-    $('c-task-note').textContent = s.task.running ? s.task.last_message : '当前没有任务在跑';
-    $('c-elapsed').textContent = s.task.running ? fmtMin(s.task.elapsed_minutes) : '—';
+    const phaseLabel = s.task.running ? '运行中' : !host.alive ? '宿主未启动' : ({idle:'空闲',preparing:'准备中'})[s.task.phase] || '状态待确认';
+    $('c-task').textContent = s.task.label || phaseLabel;
+    $('c-task-note').textContent = s.task.running && s.task.last_message || phaseLabel;
+    $('c-elapsed').textContent = s.task.has_detail ? fmtMin(s.task.elapsed_minutes) : '—';
     $('c-limit').textContent = s.task.running
       ? '仅汇报实际运行时长'
-      : '当前没有任务在跑';
+      : phaseLabel;
     $('c-today').textContent = `${s.today.sessions} 个任务`;
     $('c-today-note').textContent = fmtMin(s.today.minutes)+(s.today.success_rate==null ? '' : ' · 成功率 '+s.today.success_rate+'%');
-    const kv = [['宿主进程',host.pids.length ? 'PID '+host.pids.join(', ') : '等待启动'], ['任务状态', s.task.running ? '运行中' : '空闲']];
-    if(s.task.running){
+    const kv = [['宿主进程',host.pids.length ? 'PID '+host.pids.join(', ') : '等待启动'], ['任务状态', phaseLabel]];
+    if(s.task.has_detail){
       kv.push(['任务', s.task.label]);
       kv.push(['开始时间', s.task.started_at]);
       kv.push(['最近事件', s.task.last_message]);
