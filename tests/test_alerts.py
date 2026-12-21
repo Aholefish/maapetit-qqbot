@@ -84,6 +84,7 @@ def test_critical_failure_alerts_once(tmp_path):
 def test_safe_stop_is_completion_not_failure(tmp_path):
     """材料耗尽安全停止：不推失败告警，开启完成通知时推「已完成」。"""
     cfg = settings.Config()
+    cfg.alerts.quiet_start = cfg.alerts.quiet_end = '00:00'
     cfg.alerts.notify_completion = True
     engine, sender, _ = _engine(tmp_path, cfg)
 
@@ -456,7 +457,9 @@ def test_daily_report_uses_yesterday(tmp_path):
 
     from test_ledger import _write_ledger
     _write_ledger(tmp_path, day)
-    engine, sender, _ = _engine(tmp_path, settings.Config())
+    cfg = settings.Config()
+    cfg.alerts.quiet_start = cfg.alerts.quiet_end = '00:00'
+    engine, sender, _ = _engine(tmp_path, cfg)
     asyncio.run(engine._send_daily())
     assert sender.messages, "日报应该被发送"
     text, images = sender.messages[0]
