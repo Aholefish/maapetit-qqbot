@@ -173,12 +173,52 @@ def test_fallback(tmp_path,host,screen,fail):
     assert engine.shots.capture.await_count == int(screen)
 
 
+@pytest.mark.parametrize('failure,enabled,expected', [
+    ('upload', True, 2), ('upload', False, 1), ('delivery', True, 1), ('', True, 1),
+    ('disabled_before_capture', True, 1), ('disabled_during_upload', True, 2),
+])
+def test_radiant_upload_fallback(tmp_path, failure, enabled, expected):
+    cfg, engine, ev, folder = setup_alert(tmp_path)
+    cfg.ui.screenshot_enabled = enabled
+    cfg.whitelist = ['openid:a']
+    (folder/'chosen.png').write_bytes(png())
+    engine.events.ring.append(Event(ev.at,22,'','已保存焕彩截图：chosen.png'))
+    qq = QQService.__new__(QQService)
+    qq.config, qq.log, qq._openids_seen = lambda: cfg, Mock(), set()
+    qq.status, qq._tokens = NS(mode='botpy', sent=0), NS(get=AsyncMock(return_value='test'))
+    qq._active_send = AsyncMock(return_value=True)
+    uploads = []
+    def post(url, **kw):
+        if url.endswith('/files'):
+            uploads.append(base64.b64decode(json.loads(kw['data'])['file_data']))
+            if len(uploads) == 1 and failure in ('upload', 'disabled_before_capture', 'disabled_during_upload'):
+                if failure == 'disabled_before_capture':
+                    cfg.ui.screenshot_enabled = False
+                raise asyncio.TimeoutError()
+            if failure == 'disabled_during_upload':
+                cfg.ui.screenshot_enabled = False
+        elif failure == 'delivery':
+            raise asyncio.TimeoutError()
+        ctx = MagicMock()
+        ctx.__aenter__.return_value = NS(status=200, text=AsyncMock(return_value='{"file_info":"ok"}'))
+        return ctx
+    qq._session = NS(closed=False, post=post)
+    engine.radiant_sender = qq.broadcast
+    asyncio.run(engine.handle_new_events([ev, ev]))
+    assert uploads == [png(), b'screen'][:expected]
+    assert engine.shots.capture.await_count == expected - 1
+    qq._active_send.assert_awaited_once()
+    confirmed = not failure or (failure == 'upload' and enabled)
+    assert qq.status.sent == int(confirmed)
+    assert engine.history_records[0].status == ('发送成功' if confirmed else '文字已发送，附件未确认')
+
+
 def test_radiant_text_once():
     cfg = Config()
     cfg.whitelist = ['openid:a']
     qq = NS(config=lambda:cfg,_openids_seen=set(),_tokens=True,status=NS(mode='botpy'),log=Mock(),
             _active_send=AsyncMock(return_value=True),_upload_and_send=AsyncMock(return_value=False))
-    assert asyncio.run(QQService.broadcast(qq,'test',[png()],radiant=True))
+    assert not asyncio.run(QQService.broadcast(qq,'test',[png()],radiant=True))
     qq._active_send.assert_awaited_once()
 
 

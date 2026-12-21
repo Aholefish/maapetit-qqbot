@@ -95,6 +95,35 @@ def test_no_session_not_idle(tmp_path):
         assert label in text and '没有任务在跑' not in text
 
 
+def test_failed_history_after_fast_restart(tmp_path):
+    import json
+    cfg = settings.Config()
+    cfg.alerts.host_exit = cfg.alerts.task_stopped = True
+    cfg.alerts.failure_streak = cfg.alerts.daily_report = False
+    a, sender, events = _engine(tmp_path, cfg)
+    t = util.now_local().timestamp()
+    a._watch_since = a._failure_cursor = t - 30
+    snap = a.state.snapshot()
+    snap.host_alive, snap.host_pids, snap.runtime = True, [42], Runtime('running', t-120)
+    path = tmp_path / 'config' / 'runs.json'
+    path.parent.mkdir(exist_ok=True)
+    async def run():
+        with patch.object(a.state, 'snapshot', return_value=snap):
+            await a.tick()
+            snap.host_pids, snap.runtime = [43], Runtime('running', t-3)
+            path.write_text('[{')  # 宿主还没写完，下一次轮询必须能恢复
+            await a.tick()
+            assert len(sender.messages) == 1
+            path.write_text(json.dumps([dict(startedAt=(t-120)*1000, finishedAt=(t-age)*1000, outcome=result)
+                                        for age,result in [(40,'failed'),(10,'stopped'),(8,'failed')]]))
+            await a.tick()
+            await a.tick()
+    asyncio.run(run())
+    assert len(sender.messages) == 2
+    assert '重新启动' in sender.messages[0][0]
+    assert '异常结束' in sender.messages[1][0] and sender.messages[1][1] is None
+
+
 def test_slow_upload_does_not_cancel_image():
     qq = QQService.__new__(QQService)
     qq._tokens, qq.log = object(), Mock()
@@ -104,6 +133,7 @@ def test_slow_upload_does_not_cancel_image():
         await asyncio.sleep(1.9)
         qq._reply.assert_awaited_once()
         assert qq.slow_link()
+        assert qq._reply.await_args.args[1] == 'test'
         return True
     qq._upload_and_send = AsyncMock(side_effect=upload)
     asyncio.run(qq._dispatch('owner', '/截图', NS(id='m')))
@@ -111,12 +141,12 @@ def test_slow_upload_does_not_cancel_image():
     assert qq._reply.await_args.kwargs['msg_seq'] != qq._upload_and_send.await_args.kwargs['msg_seq']
 
 
-def test_screenshot_one_message():
+def test_screenshot_separate_text_and_picture():
     qq = QQService.__new__(QQService)
     qq._tokens, qq.log = object(), Mock()
     qq.handle_text = AsyncMock(return_value=NS(intent='screenshot', images=[b'image'], text='现场'))
     qq._upload_and_send = AsyncMock(return_value=True)
     qq._reply = AsyncMock()
     asyncio.run(qq._dispatch('owner', '/截图', NS(id='m')))
-    qq._upload_and_send.assert_awaited_once_with('owner', b'image', caption='现场', msg_id='m', msg_seq=1)
-    qq._reply.assert_not_awaited()
+    qq._upload_and_send.assert_awaited_once_with('owner', b'image', msg_id='m', msg_seq=2, screen=True)
+    qq._reply.assert_awaited_once_with(NS(id='m'), '现场', msg_seq=1)

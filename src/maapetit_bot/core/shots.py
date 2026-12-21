@@ -94,7 +94,7 @@ class ShotService:
             jpeg, why = await asyncio.to_thread(encode)
             if not jpeg:
                 return await asyncio.to_thread(self._fallback, why)
-            caption = f"📷 全屏画面 · {util.now_local():%H:%M:%S}（屏幕 {result.image.width}×{result.image.height}）"
+            caption = f"📷 全屏截图 · {util.now_local():%H:%M:%S}（屏幕 {result.image.width}×{result.image.height}）\n已截取当前画面，图片单独发送。"
             shot = ShotResult(True, jpeg=jpeg, caption=caption, source="screen", elapsed_ms=result.elapsed_ms,
                               captured_at=util.now_local().strftime("%Y-%m-%d %H:%M:%S"))
             self._failures = 0

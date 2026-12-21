@@ -98,6 +98,10 @@ class AlertEngine:
         self.config_store = config_store
         self._dedupe: dict[str, float] = {}
         self._host_alive_prev: bool | None = None
+        self._host_pid_prev = None
+        self._watch_since = time.time()
+        self._failure_cursor = self._watch_since
+        self._failure_attempts = {}
         self._host_exit_at: datetime | None = None
         self._last_daily = self.config().daily_report_sent_on
         self._retry_day = ""
@@ -133,6 +137,48 @@ class AlertEngine:
         self._stop_checks = {}
         self._generation = 0
         self._last_run = None
+        self._stop_lock = asyncio.Lock()
+
+    async def _check_failed_history(self):
+        # Read only results written during this monitor's lifetime. Overlap for delayed writes.
+        from ..sources.runtime import failed_runs_since
+        now = time.time()
+        if not self.config().alerts.task_stopped or not self.enabled:
+            self._watch_since = self._failure_cursor = now
+            return
+        if not hasattr(self.state, 'hub'):
+            return
+        since = max(self._watch_since, self._failure_cursor - 90)
+        try:
+            runs = await asyncio.to_thread(failed_runs_since, self.state.hub, since, now)
+        except (OSError, ValueError, TypeError, AttributeError):
+            return
+        self._failure_cursor = now
+        self._failure_attempts = {k:v for k,v in self._failure_attempts.items() if k > since}
+        for run in runs:
+            key = f'stop:{run.finish}'
+            if (now - run.finish < 5 or key in self._dedupe
+                    or self._failure_attempts.get(run.finish, 0) >= 2):
+                continue
+            event = next((e for e in self.events.recent(100) if e.severity == 'critical'
+                          and max(run.start - 1, run.finish - 90) <= e.at.timestamp() <= run.finish + 2), None)
+            at = datetime.fromtimestamp(run.finish).astimezone()
+            label = self._label(event.action) if event else '自动流任务'
+            reason = event.message[:160] if event else '宿主记录本轮执行失败（failed）'
+            async with self._stop_lock:
+                if key in self._dedupe or not self.enabled or not self.config().alerts.task_stopped:
+                    continue
+                self._failure_attempts[run.finish] = self._failure_attempts.get(run.finish, 0) + 1
+                current = await asyncio.to_thread(self.state.snapshot, max_age=0)
+                if (len(current.host_pids) == 1 and current.runtime.phase == 'idle'
+                        and current.runtime.finish == run.finish and current.runtime.outcome == 'failed'):
+                    evidence = Event(at, 0, '', reason)
+                    await self._send(cards.alert_stopped(evidence, label, current), None, kind='stopped',
+                                     key=key, critical=True, stop_guard=(tuple(current.host_pids), self._generation, run.finish))
+                else:
+                    # A new process or a new run must never be presented as the failed scene.
+                    await self._send(f'上轮{label}异常结束 · {at:%m-%d %H:%M:%S}\n原因：{reason}\n发「日志」看详情',
+                                     None, kind='run_failed', key=key, critical=True)
 
     async def cancel_checks(self):
         pending = list(self._stop_checks.values())
@@ -154,8 +200,9 @@ class AlertEngine:
                     or generation != self._generation):
                 self._suppress('stopped', label, '未确认异常停止：' + run.phase)
                 return
-            await self._send(cards.alert_stopped(event, label, snap), None, kind='stopped',
-                             key=f'stop:{pids[0]}:{run.finish}', critical=True, stop_guard=(pids, generation, run.finish))
+            async with self._stop_lock:
+                await self._send(cards.alert_stopped(event, label, snap), None, kind='stopped',
+                                 key=f'stop:{run.finish}', critical=True, stop_guard=(pids, generation, run.finish))
         except Exception as exc:
             self._suppress('stopped', label, '核实异常：' + type(exc).__name__)
         finally:
@@ -282,6 +329,7 @@ class AlertEngine:
 
     async def tick(self) -> None:
         if not self.enabled:
+            self._watch_since = self._failure_cursor = time.time()
             self._no_catch = None
             if time.monotonic() >= self._mute_until:
                 self.enabled = True
@@ -299,7 +347,7 @@ class AlertEngine:
                     and run.phase == 'idle' and run.outcome == 'failed' and cfg.alerts.task_stopped
                     and run.start - 1 <= previous[1].start <= run.finish
                     and self._generation not in self._stop_checks
-                    and f'stop:{snap.host_pids[0]}:{run.finish}' not in self._dedupe):
+                    and f'stop:{run.finish}' not in self._dedupe):
                 event = next((e for e in self.events.recent(50) if e.severity == 'critical'
                               and run.start - 1 <= e.at.timestamp() <= run.finish + 2), None)
                 if event:
@@ -311,26 +359,19 @@ class AlertEngine:
         if cfg.daily_report_sent_on == now.date().isoformat():
             self._last_daily = cfg.daily_report_sent_on
 
-        if self._host_alive_prev is None:
-            self._host_alive_prev = snap.host_alive
-        elif self._host_alive_prev and not snap.host_alive:
-            if cfg.alerts.host_exit:
-                last = self.events.last_event()
-                minutes = None
-                if last:
-                    minutes = max(0.0, (now - last.at).total_seconds() / 60)
-                await self._send(
-                    cards.alert_host_exit(last, minutes),
-                    None,
-                    kind="host_exit",
-                    key="host_exit",
-                    critical=True,
-                )
-                self._host_exit_at = now
-        elif not self._host_alive_prev and snap.host_alive:
-            self._host_alive_prev = True
+        pids = getattr(snap, 'host_pids', ())
+        pid = pids[0] if snap.host_alive and len(pids) == 1 else None
+        replaced = pid is not None and self._host_pid_prev is not None and pid != self._host_pid_prev
+        if self._host_alive_prev and (not snap.host_alive or replaced) and cfg.alerts.host_exit:
+            text = (f'MaaPetit 原进程已退出，检测到宿主重新启动。\n时间 {now:%m-%d %H:%M:%S}'
+                    if replaced else cards.alert_host_exit(self.events.last_event()))
+            await self._send(text, None, kind='host_exit', key=f'host_exit:{self._host_pid_prev}', critical=True)
+            self._host_exit_at = now
+        if snap.host_alive:
             self._host_exit_at = None
+        self._host_pid_prev = pid
         self._host_alive_prev = snap.host_alive
+        await self._check_failed_history()
         monotonic_now = time.monotonic()
         if not snap.host_alive:
             self._start_event = None
@@ -628,7 +669,23 @@ class AlertEngine:
             elif radiant_event is not None and self.radiant_sender:
                 self._radiant_parts = {k: v for k, v in self._radiant_parts.items() if v[0] > cutoff}
                 _, done = self._radiant_parts.setdefault(key, (time.monotonic(), set()))
-                record.sent = await self.radiant_sender(text, images, delivered=done, radiant=True)
+                async def screen_after_failure():
+                    if not self.enabled or not self.shots or not self.config().ui.screenshot_enabled:
+                        return None
+                    frame = await asyncio.wait_for(self.shots.capture(fresh=True), timeout=5)
+                    if (self.enabled and self.config().ui.screenshot_enabled and frame.ok
+                            and frame.source == 'screen' and frame.jpeg):
+                        record.detail = '宿主附件失败，改用即时全屏'
+                        return frame.jpeg
+                    return None
+
+                options = {'fallback': screen_after_failure} if detail == '宿主截图' else {}
+                if detail == '全屏回退':
+                    options['screen'] = True
+                    if not self.config().ui.screenshot_enabled:
+                        images = None
+                        record.detail = '纯文字：远程截图已关闭'
+                record.sent = await self.radiant_sender(text, images, delivered=done, radiant=True, **options)
                 if not record.sent and images and done:
                     record.sent = await self.radiant_sender(text, None, delivered=done, radiant=True)
                 if record.sent:
@@ -652,6 +709,8 @@ class AlertEngine:
         except Exception as exc:
             record.detail = f"{detail} {type(exc).__name__}: {exc}".strip()[:180]
         record.status = "发送成功" if record.sent else "发送失败"
+        if radiant_event and record.sent and '附件发送失败' in (record.detail or ''):
+            record.status = '文字已发送，附件未确认'
         if record not in self.history_records:
             self.history_records.append(record)
         if record.sent:

@@ -1,4 +1,4 @@
-"""截图：黑图检测、原始像素封装、临时文件清理。"""
+"""截图：黑图检测、高质量截图与焕彩附件适配、临时文件清理。"""
 
 from __future__ import annotations
 
@@ -53,13 +53,15 @@ def to_jpeg(image: Image.Image, *, slow=False) -> bytes:
     raise ValueError('图片超出 QQ 直传限制')
 
 
-def for_upload(data: bytes) -> bytes:
-    if len(data) <= DIRECT_LIMIT:
+def for_upload(data: bytes, *, radiant=False) -> bytes:
+    # 焕彩 PNG 虽未超出直传限制，但在实际链路上经常超过上传超时。
+    if len(data) <= DIRECT_LIMIT and not (radiant and len(data) > 512 * 1024):
         return data
     with Image.open(io.BytesIO(data), formats=['JPEG', 'PNG']) as image:
         if image.width * image.height > 40_000_000:
             raise ValueError('图片像素过大')
-        return to_jpeg(image)
+        encoded = to_jpeg(image, slow=radiant)
+        return encoded if len(encoded) < len(data) else data
 
 
 def load_image(data: bytes) -> Image.Image | None:

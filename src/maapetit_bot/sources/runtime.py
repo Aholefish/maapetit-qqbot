@@ -85,6 +85,25 @@ def parse_runtime(text, rows, born, now):
     return Runtime()
 
 
+def failed_runs_since(hub, since, now):
+    """只用于历史告警。重启后仍可读取旧轮次，绝不用于启停门禁。"""
+    rows = json.loads(hub.path('config', 'runs.json').read_bytes())
+    if not isinstance(rows, list):
+        raise ValueError('invalid runs')
+    result = []
+    for row in rows:
+        if not isinstance(row, dict) or row.get('outcome') != 'failed':
+            continue
+        try:
+            start, end = row['startedAt'] / 1000, row['finishedAt'] / 1000
+            if 0 < start <= end and since < end <= now:
+                result.append(Runtime('idle', start, end, 'failed',
+                                      tuple(t[0] for t in row.get('tasks', []) if t)))
+        except (KeyError, TypeError, IndexError, OverflowError):
+            continue
+    return sorted(result, key=lambda r: r.finish)
+
+
 def read_runtime(hub, proc, now):
     path = hub.path('debug', 'client-main.log')
     try:
