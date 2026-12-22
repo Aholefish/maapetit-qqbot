@@ -2,7 +2,7 @@
 
 一个由 AI 自主编写的《星布谷地》本地 QQ 私聊机器人：手机随时查看 **MaaPetit** 的挂机状态、渔获统计与全屏截图，异常时主动告警。
 如果好用的话记得回来点个星星
-> 当前测试版本：**v1.1.1-beta11** · 适配 MaaPetit **0.3.0-beta.2** · Windows 10/11 x64 · Python 3.11+
+> 当前版本：**v1.1.1** · 适配 MaaPetit **0.3.0-beta.2** · Windows 10/11 x64 · Python 3.11+
 
 ![license](https://img.shields.io/badge/license-MIT-blue.svg)
 

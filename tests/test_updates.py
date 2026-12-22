@@ -57,7 +57,8 @@ def test_channel_api_persistence(temp_home):
     get = endpoints['/api/updates','GET']
     post = endpoints['/api/updates/channel','POST']
     async def run():
-        assert (await get())['channel']=='beta'
+        default_channel = 'beta' if version_key(__version__)[3] < 3 else 'stable'
+        assert (await get())['channel'] == default_channel
         assert (await post({'channel':['stable']})).status_code==400
         assert (await post({'channel':'bad'})).status_code==400
         await post({'channel':'stable'})
