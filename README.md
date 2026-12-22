@@ -2,7 +2,7 @@
 
 一个由 AI 自主编写的《星布谷地》本地 QQ 私聊机器人：手机随时查看 **MaaPetit** 的挂机状态、渔获统计与全屏截图，异常时主动告警。
 如果好用的话记得回来点个星星
-> 当前版本：**v1.1.1** · 适配 MaaPetit **0.3.0-beta.4**（本机实测） · Windows 10/11 x64 · Python 3.11+
+> 当前测试版本：**v1.1.2-beta0** · 适配 MaaPetit **0.3.0-beta.4**（本机实测） · Windows 10/11 x64 · Python 3.11+
 
 ![license](https://img.shields.io/badge/license-MIT-blue.svg)
 
@@ -172,9 +172,9 @@ MaaPetit（只读）
 
 ```text
 ├─ src/maapetit_bot/    核心源码（sources / core / render / platform / win32 / web / daemon）
-├─ tests/               pytest 用例（144 项）
+├─ tests/               pytest 用例
 ├─ installer/           Inno Setup 安装脚本
-├─ packaging/           PyInstaller 配置与打包脚本
+├─ packaging/           打包脚本（Inno Setup 直收源码与 Python 3.13 运行库）
 ├─ docs/                优化计划与报表预览图
 ├─ launcher.py          开发启动入口
 └─ *.bat / *.vbs        Windows 双击快捷脚本
@@ -185,11 +185,12 @@ MaaPetit（只读）
 ## 打包发布
 
 ```powershell
-# 1) 安装依赖 + 跑测试 + PyInstaller one-folder（输出 dist\MaaPetitBot）
-powershell -ExecutionPolicy Bypass -File packaging\build.ps1
+# 运行全部测试（发布前应通过）
+.\.venv\Scripts\python.exe -m pytest -q
 
-# 2) 用 Inno Setup 6 编译安装包（输出 release-artifacts\MaaPetitQQBot-Setup-<版本>.exe）
-& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" installer\MaaPetitQQBot.iss
+# 用 Inno Setup 直接收录当前源码与 Python 3.13 运行库
+# 输出 release-artifacts\MaaPetitQQBot-Setup-<版本>.exe
+powershell -ExecutionPolicy Bypass -File packaging\build.ps1
 ```
 
 ### 版本更新与发布说明
@@ -198,7 +199,7 @@ powershell -ExecutionPolicy Bypass -File packaging\build.ps1
 
 每次打包前在 `CHANGELOG.md` 添加 `## [版本号] - 日期` 和更新内容，并同步程序、安装脚本版本。发布时创建对应的公开 GitHub Release，标签例如 `v1.1.1-beta7`，将本版更新日志复制到发布说明中，上传安装包。测试版勾选 Pre-release。仅推送提交或标签不会触发更新提示。
 
-> 安装脚本默认版本号在 `installer\MaaPetitQQBot.iss` 的 `AppVersion` 中维护，也可通过 ISCC `/DAppVersion=x.y.z` 覆盖。
+> 安装脚本默认版本号在 `installer\MaaPetitQQBot.iss` 的 `AppVersion` 中维护；`packaging\build.ps1` 会读取 `src/maapetit_bot/__init__.py` 的 `__version__`、校验 `CHANGELOG.md` 后通过 ISCC `/DAppVersion` 传入，也可手动覆盖。
 
 ---
 

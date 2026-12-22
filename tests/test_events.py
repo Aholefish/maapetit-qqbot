@@ -60,6 +60,13 @@ def test_task_category_splits_fishing_and_cooking():
     assert task_category("MaaPetit_CloseGame") == "system"
 
 
+def test_classify_host_task_lifecycle_messages():
+    assert classify('MaaPetit_CoastalFishing', '开始执行任务, 数量: 1') == ('info', 'session_start')
+    assert classify('MaaPetit_CoastalFishing', '任务已提交, taskIds: [42]') == ('info', 'session_start')
+    assert classify('MaaPetit_CoastalFishing', '自动流已暂停') == ('info', 'session_paused')
+    assert classify('MaaPetit_CoastalFishing', '自动流已恢复') == ('info', 'session_resumed')
+
+
 def test_classify_failure_scene_is_critical():
     severity, kind = classify("MaaPetit_CoastalFishing", '失败现场：{"stage": "action_failed"}')
     assert severity == "critical"

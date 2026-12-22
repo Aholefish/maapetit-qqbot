@@ -24,6 +24,9 @@ def launcher_path() -> str:
         return f'"{target}" daemon'
     root = Path(__file__).resolve().parents[3]
     python = Path(sys.executable)
+    installed = python.with_name('MaaPetitBotDaemon.exe')
+    if python.name.lower() in ('maapetitbotdaemon.exe', 'maapetitbotcore.exe') and installed.exists():
+        return f'"{installed}" "{root / "launcher.py"}" daemon'
     pythonw = python.with_name("pythonw.exe")
     if not pythonw.exists():
         pythonw = python

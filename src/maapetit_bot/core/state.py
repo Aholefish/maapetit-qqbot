@@ -107,6 +107,9 @@ class LiveState:
         self.qq_connected = False
         self._lock = threading.RLock()
         self._cache: tuple[float, Snapshot] | None = None
+        self._runtime_paused: bool | None = None
+        self._runtime_session: tuple[int, int] | None = None
+        self._runtime_transitions: list[tuple[str, float, tuple[int, int]]] = []
 
     def round_stats(self, max_age: float = 1.0) -> RoundStats:
         snap = self.snapshot(max_age)
@@ -203,6 +206,17 @@ class LiveState:
             current = self.events.current
             runtime = read_runtime(self.hub, host_procs[0], now) if len(host_procs) == 1 else Runtime()
             born = (getattr(host_procs[0], 'started_at', None) or 0) if len(host_procs) == 1 else 0
+            runtime_session = (host_procs[0].pid, int(runtime.start)) if len(host_procs) == 1 else None
+            if runtime_session != self._runtime_session:
+                self._runtime_session = runtime_session
+                self._runtime_paused = None
+            if runtime_session and runtime.phase == 'running':
+                if self._runtime_paused is not None and runtime.paused != self._runtime_paused:
+                    self._runtime_transitions.append((
+                        'paused' if runtime.paused else 'resumed', now.timestamp(), runtime_session
+                    ))
+                    self._runtime_transitions = self._runtime_transitions[-20:]
+                self._runtime_paused = runtime.paused
             # D1 events are process-local and may not contain the task that was
             # already running when the bot restarted. Recover only from one
             # matching running ledger session and a confirmed live host run.
@@ -307,6 +321,12 @@ class LiveState:
     def _limit_minutes(self, current: SessionState | None, host) -> int | None:
         """仅汇报实际运行时长；自定义停止上限不作为运行时间展示。"""
         return None
+
+    def take_runtime_transitions(self) -> list[tuple[str, float, tuple[int, int]]]:
+        with self._lock:
+            items = list(self._runtime_transitions)
+            self._runtime_transitions.clear()
+            return items
 
     def invalidate(self) -> None:
         with self._lock:

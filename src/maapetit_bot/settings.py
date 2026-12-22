@@ -175,6 +175,7 @@ class AlertConfig:
     radiant_use_host_screenshot: bool = True
     radiant_screenshot_wait_ms: int = 3000
     radiant_screenshot_dir: str = ''
+    quiet_enabled: bool = False
     quiet_start: str = "01:00"
     quiet_end: str = "05:40"
     silent_minutes: int = 30
@@ -202,6 +203,7 @@ class UiConfig:
     theme: str = "light"
     remote_start_enabled: bool = False
     remote_start_hotkey: str = "Ctrl+Alt+F10"
+    stop_hotkey_enabled: bool = True
     remote_stop_enabled: bool = False
     remote_stop_hotkey: str = 'F11'
     update_channel: str = 'auto'
@@ -265,6 +267,7 @@ class Config:
                 'radiant_use_host_screenshot': self.alerts.radiant_use_host_screenshot,
                 'radiant_screenshot_wait_ms': self.alerts.radiant_screenshot_wait_ms,
                 'radiant_screenshot_dir': self.alerts.radiant_screenshot_dir,
+                "quiet_enabled": self.alerts.quiet_enabled,
                 "quiet_start": self.alerts.quiet_start,
                 "quiet_end": self.alerts.quiet_end,
                 "silent_minutes": self.alerts.silent_minutes,
@@ -285,6 +288,7 @@ class Config:
                 "autostart": self.ui.autostart,
                 "theme": self.ui.theme,
                 "update_channel": self.ui.update_channel,
+                'stop_hotkey_enabled': self.ui.stop_hotkey_enabled,
                 'remote_stop_enabled': self.ui.remote_stop_enabled,
                 'remote_stop_hotkey': self.ui.remote_stop_hotkey,
                 "remote_start_enabled": self.ui.remote_start_enabled,

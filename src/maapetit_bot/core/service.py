@@ -117,6 +117,7 @@ class Kernel:
         self._qq_running = False
         self._build_pipeline()
         self.events.seed()
+        self.alerts.seed_existing_session()
         self.state.snapshot(max_age=0)
         self.shots_src.latest()
         self.state.invalidate()
@@ -146,6 +147,7 @@ class Kernel:
     # ---------------------------------------------------------- 生命周期
     async def start(self) -> None:
         self.events.seed()
+        self.alerts.seed_existing_session()
         self._pick_port()
         self.web.prepare()
         if not self.cfg.host_path:
@@ -252,15 +254,20 @@ class Kernel:
         while not self._stop.is_set():
             try:
                 new_events = await asyncio.to_thread(self.events.poll)
+                self.state.qq_connected = self.qq.status.connected
+                snap = await asyncio.to_thread(self.state.snapshot, 0)
+                transitions = self.state.take_runtime_transitions()
+                if transitions:
+                    await self.alerts.handle_runtime_transitions(transitions)
                 if new_events:
                     self.state.invalidate()
                     self.history.invalidate()
                     await self.alerts.handle_new_events(new_events)
-                self.state.qq_connected = self.qq.status.connected
+                await self.alerts.observe_run(snap)
                 self._write_status()
             except Exception as exc:
                 self.log.warning("事件轮询异常：%s", exc)
-            await self._sleep(2)
+            await self._sleep(1)
 
     async def _alert_loop(self) -> None:
         while not self._stop.is_set():

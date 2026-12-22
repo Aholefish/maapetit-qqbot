@@ -19,10 +19,7 @@ from .shots import ShotService
 from .state import LiveState, RoundStats
 from ..win32.hotkey import HotkeyError, send_start_hotkey
 
-STOP_DEGRADE = (
-    "为避免弄脏游戏状态，请在 MXU 里点「停止」；需要我帮你看现场可发 /截图。\n"
-    "（本插件不做强杀进程、不做键鼠注入、不改宿主配置）"
-)
+STOP_DEGRADE = 'QQ 停止未启用，请在控制台「设置 → 运行控制」开启白名单 QQ 停止并保存。'
 PAUSE_DEGRADE = "宿主没有对外开放暂停通道，暂不支持远程暂停/恢复；请在 MXU 操作。"
 NO_CONTEXT = "没有可展开的内容。先发 /日志 或 /状态 试试。"
 
@@ -139,11 +136,11 @@ class CommandEngine:
         reply.confidence = routed.confidence
         return self._reply(conv_id, reply, routed.matched)
 
-    async def _start_gate(self, conv_id: str) -> tuple[str, tuple[int, ...]]:
+    async def _start_gate(self, conv_id: str, local: bool = False) -> tuple[str, tuple[int, ...]]:
         cfg = self.config()
-        if not cfg.is_allowed(openid=conv_id):
+        if not local and not cfg.is_allowed(openid=conv_id):
             return '启动仅允许白名单 QQ 私聊使用。', ()
-        if cfg.ui.remote_start_enabled is not True:
+        if not local and cfg.ui.remote_start_enabled is not True:
             return '启动功能未开启，请先在本机控制台配置开始任务快捷键。', ()
         snap = await asyncio.to_thread(self.state.snapshot, max_age=0)
         pids = tuple(sorted(snap.host_pids))
@@ -154,22 +151,22 @@ class CommandEngine:
                 return '宿主正在运行或准备任务，禁止发送快捷键。', ()
             return '无法确认宿主自动流空闲，未发送快捷键。', ()
         cfg = self.config()
-        if not cfg.is_allowed(openid=conv_id) or cfg.ui.remote_start_enabled is not True:
+        if (not local and not cfg.is_allowed(openid=conv_id)) or (not local and cfg.ui.remote_start_enabled is not True):
             return '启动权限或配置已变化，未发送快捷键。', ()
         return '', pids
 
-    async def _remote_start(self, conv_id: str) -> Reply:
+    async def _remote_start(self, conv_id: str, local: bool = False) -> Reply:
         if self._start_lock.locked():
             return Reply('已有启动请求正在处理，未重复发送。')
         async with self._start_lock:
             if self._last_start_at and time.monotonic() - self._last_start_at < 8:
                 return Reply('启动请求冷却中，请等待 8 秒后再试，未重复发送。')
-            error, pids = await self._start_gate(conv_id)
+            error, pids = await self._start_gate(conv_id, local=local)
             if error:
                 return Reply(error)
             hotkey = self.config().ui.remote_start_hotkey
             await asyncio.sleep(0.3)
-            error, fresh_pids = await self._start_gate(conv_id)
+            error, fresh_pids = await self._start_gate(conv_id, local=local)
             if error or fresh_pids != pids or hotkey != self.config().ui.remote_start_hotkey:
                 return Reply(error or '宿主或配置发生变化，已取消启动。')
             self._last_start_at = time.monotonic()
@@ -369,11 +366,13 @@ class CommandEngine:
             return Reply(cards.NOT_UNDERSTOOD if last is None else NO_CONTEXT, intent="detail")
         return Reply(last.full_text, intent="detail")
 
-    def _stop_gate(self, conv_id):
+    def _stop_gate(self, conv_id, local: bool = False):
         cfg = self.config()
-        if cfg.ui.remote_stop_enabled is not True:
+        if cfg.ui.stop_hotkey_enabled is not True:
+            return '停止快捷键已关闭，请在控制台「设置 → 运行控制」启用。', None
+        if not local and cfg.ui.remote_stop_enabled is not True:
             return STOP_DEGRADE, None
-        if not cfg.is_allowed(openid=conv_id):
+        if not local and not cfg.is_allowed(openid=conv_id):
             return '停止仅允许白名单 QQ 私聊使用。', None
         snap = self.state.snapshot(max_age=0)
         if not snap.host_alive or len(snap.host_pids) != 1:
@@ -393,24 +392,24 @@ class CommandEngine:
         return '', (snap.host_pids[0], task.action, task.started_at, cfg.ui.remote_stop_hotkey,
                     task.pid, snap.runtime.start, snap.runtime.ids)
 
-    async def _stop(self, conv_id: str, routed: Route) -> Reply:
+    async def _stop(self, conv_id: str, routed: Route, local: bool = False) -> Reply:
         from .router import ALIASES
-        if self.config().ui.remote_stop_enabled is not True:
+        if not local and self.config().ui.remote_stop_enabled is not True:
             return Reply(STOP_DEGRADE, intent='stop', confidence=routed.confidence)
         # 普通询问也可能命中关键词打分，只有完整别名可以操作宿主。
         command = ''.join(routed.raw.split()).replace('／', '/').removeprefix('/')
-        if command not in ALIASES['stop']:
+        if not local and command not in ALIASES['stop']:
             return Reply('请单独发送 /停止，未发送快捷键。')
         if self._stop_lock.locked():
             return Reply('已有停止请求正在处理，未重复发送。')
         async with self._stop_lock:
             if self._last_stop_at is not None and time.monotonic() - self._last_stop_at < 8:
                 return Reply('停止请求冷却中，请等待 8 秒后再试，未重复发送。')
-            error, target = self._stop_gate(conv_id)
+            error, target = self._stop_gate(conv_id, local=local)
             if error:
                 return Reply(error)
             await asyncio.sleep(0.3)
-            error, fresh = self._stop_gate(conv_id)
+            error, fresh = self._stop_gate(conv_id, local=local)
             if error or fresh != target:
                 return Reply(error or '宿主、任务或快捷键发生变化，已取消停止。')
             self._last_stop_at = time.monotonic()
@@ -474,7 +473,9 @@ class CommandEngine:
                 days = 7 if routed.arg == "weekly" else 1
                 reply_text = cards.report_card(self.history.report(days), "周报" if days == 7 else "日报")
             elif routed.intent == "stop":
-                reply_text = STOP_DEGRADE
+                ui = self.config().ui
+                reply_text = ('停止快捷键已关闭。' if not ui.stop_hotkey_enabled else
+                              f'测试台预览：停止快捷键 {ui.remote_stop_hotkey}，未执行。' if ui.remote_stop_enabled else STOP_DEGRADE)
             elif routed.intent == "screenshot":
                 reply_text = "（测试台不真抓帧，实际会返回当前画面 JPEG；失败时回退失败现场图）"
             elif routed.intent == "help":

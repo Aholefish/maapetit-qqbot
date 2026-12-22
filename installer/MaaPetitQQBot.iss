@@ -1,8 +1,11 @@
 ; MaaPetit QQ 助手 —— Inno Setup 脚本（per-user，免管理员）
-; 读取 packaging\build.ps1 产出的 dist\MaaPetitBot\*，输出到 release-artifacts\
+; Inno 直接收录源码与运行时，由 packaging\build.ps1 传入 PythonRoot
+#ifndef PythonRoot
+  #error 请通过 packaging\build.ps1 或 /DPythonRoot 指定 Python 3.13 运行目录
+#endif
 
 #ifndef AppVersion
-  #define AppVersion "1.1.1"
+  #define AppVersion "1.1.2-beta0"
 #endif
 #define AppName "MaaPetit QQ 助手"
 #define AppPublisher "MaaPetit QQBot"
@@ -46,7 +49,17 @@ Name: "trayFollow"; Description: "托盘图标随 MaaPetit 显示/隐藏（不�
 Name: "desktopicon"; Description: "在桌面创建「启动 MaaPetit QQ 助手」快捷方式"; GroupDescription: "其它："
 
 [Files]
-Source: "..\dist\MaaPetitBot\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
+Source: "{#PythonRoot}\pythonw.exe"; DestDir: "{app}"; DestName: "{#AppExe}"; Flags: ignoreversion
+Source: "{#PythonRoot}\pythonw.exe"; DestDir: "{app}"; DestName: "MaaPetitBotCore.exe"; Flags: ignoreversion
+Source: "{#PythonRoot}\*.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#PythonRoot}\LICENSE.txt"; DestDir: "{app}"; DestName: "Python-LICENSE.txt"; Flags: ignoreversion
+Source: "{#PythonRoot}\DLLs\*"; DestDir: "{app}\DLLs"; Flags: ignoreversion
+Source: "{#PythonRoot}\Lib\*"; DestDir: "{app}\Lib"; Excludes: "site-packages\*,__pycache__\*,*.pyc,test\*,idlelib\*,ensurepip\*,tkinter\*"; Flags: recursesubdirs ignoreversion
+Source: "..\.venv\Lib\site-packages\*"; DestDir: "{app}\Lib\site-packages"; Excludes: "__pycache__\*,*.pyc,pip\*,pip-*.dist-info\*,PyInstaller\*,pyinstaller*\*,_pyinstaller*\*,pytest*\*,_pytest\*,tests\*,*.pth"; Flags: recursesubdirs ignoreversion
+Source: "..\src\maapetit_bot\*"; DestDir: "{app}\src\maapetit_bot"; Excludes: "__pycache__\*,*.pyc"; Flags: recursesubdirs ignoreversion
+Source: "..\launcher.py"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\CHANGELOG.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "python313._pth"; DestDir: "{app}"; Flags: ignoreversion
 
 [InstallDelete]
 ; 旧版本用过的快捷方式名，升级时清掉，避免桌面/开始菜单出现重复入口
@@ -56,23 +69,23 @@ Type: files; Name: "{group}\启动.lnk"
 [Registry]
 ; 用户级自启，不写 HKLM、不请求管理员（FR-1.1）
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; \
-    ValueName: "MaaPetitQQBot"; ValueData: """{app}\{#AppExe}"" daemon"; \
+    ValueName: "MaaPetitQQBot"; ValueData: """{app}\{#AppExe}"" ""{app}\launcher.py"" daemon"; \
     Tasks: autostart; Flags: uninsdeletevalue
 
 [Icons]
 ; 开始菜单：显式给出「启动机器人」和「打开控制台」，避免装完找不到入口
-Name: "{group}\启动机器人"; Filename: "{app}\{#AppExe}"; Parameters: "start"; WorkingDir: "{app}"
-Name: "{group}\打开控制台"; Filename: "{app}\{#AppExe}"; Parameters: "console"; WorkingDir: "{app}"
-Name: "{group}\停止"; Filename: "{app}\{#AppExe}"; Parameters: "stop"; WorkingDir: "{app}"
-Name: "{group}\退出"; Filename: "{app}\{#AppExe}"; Parameters: "quit"; WorkingDir: "{app}"
+Name: "{group}\启动机器人"; Filename: "{app}\{#AppExe}"; Parameters: """{app}\launcher.py"" start"; WorkingDir: "{app}"
+Name: "{group}\打开控制台"; Filename: "{app}\{#AppExe}"; Parameters: """{app}\launcher.py"" console"; WorkingDir: "{app}"
+Name: "{group}\停止"; Filename: "{app}\{#AppExe}"; Parameters: """{app}\launcher.py"" stop"; WorkingDir: "{app}"
+Name: "{group}\退出"; Filename: "{app}\{#AppExe}"; Parameters: """{app}\launcher.py"" quit"; WorkingDir: "{app}"
 Name: "{group}\卸载 {#AppName}"; Filename: "{uninstallexe}"
 ; 桌面入口：完全退出后不重装也能双击启动（会重新装回登录自启）
-Name: "{userdesktop}\启动 MaaPetit QQ 助手"; Filename: "{app}\{#AppExe}"; Parameters: "start"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{userdesktop}\启动 MaaPetit QQ 助手"; Filename: "{app}\{#AppExe}"; Parameters: """{app}\launcher.py"" start"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
 ; 安装完成后直接启动守护（安装即用）；静默安装同样启动
-Filename: "{app}\{#AppExe}"; Parameters: "daemon --tray-always"; Tasks: not trayFollow; Flags: shellexec nowait postinstall
-Filename: "{app}\{#AppExe}"; Parameters: "daemon --tray-follow"; Tasks: trayFollow; Flags: shellexec nowait postinstall
+Filename: "{app}\{#AppExe}"; Parameters: """{app}\launcher.py"" daemon --tray-always"; Tasks: not trayFollow; Flags: shellexec nowait postinstall
+Filename: "{app}\{#AppExe}"; Parameters: """{app}\launcher.py"" daemon --tray-follow"; Tasks: trayFollow; Flags: shellexec nowait postinstall
 
 [UninstallRun]
 ; 只结束本插件自己的进程，绝不触碰 MaaPetit（FR-6.5 / §8.3）

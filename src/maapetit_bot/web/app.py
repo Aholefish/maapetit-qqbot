@@ -102,6 +102,19 @@ class WebConsole:
                 return selected
             return 'beta' if version_key(__version__)[3] < 3 else 'stable'
 
+        @app.post('/api/control/start')
+        async def api_control_start():
+            reply = await console.kernel.engine._remote_start('console', local=True)
+            return {'ok': reply.text.startswith('已确认宿主开始任务'), 'detail': reply.text}
+
+        @app.post('/api/control/stop')
+        async def api_control_stop():
+            engine = console.kernel.engine
+            from ..core.router import Route
+            reply = await engine._stop('console', Route(intent='stop', confidence=1, raw='/停止'), local=True)
+            confirmed = reply.text == '已确认宿主任务已停止。'
+            return {'ok': confirmed, 'detail': reply.text}
+
         @app.get('/api/updates')
         async def updates():
             return {'current': __version__, 'history': release_history(), 'url': RELEASES, 'channel': channel()}
@@ -160,6 +173,8 @@ class WebConsole:
                 "qq": k.qq.status.as_dict(),
                 "task": {
                     "running": snap.runtime.phase == 'running',
+                    "paused": snap.runtime.paused,
+                    "stop_hotkey_enabled": k.store.config.ui.stop_hotkey_enabled,
                     "phase": snap.runtime.phase,
                     "has_detail": current is not None,
                     "label": snap.current_label,
@@ -286,6 +301,8 @@ class WebConsole:
             pending = list(k.qq.status.pending_openids) if k.qq else []
             return {
                 "report_time": cfg.ui.report_time,
+                "quiet_enabled": cfg.alerts.quiet_enabled,
+                "stop_hotkey_enabled": cfg.ui.stop_hotkey_enabled,
                 "quiet_start": cfg.alerts.quiet_start,
                 "quiet_end": cfg.alerts.quiet_end,
                 "dedupe_minutes": cfg.alerts.dedupe_minutes,
@@ -328,7 +345,8 @@ class WebConsole:
         @app.post("/api/settings")
         async def api_settings_post(payload: dict):
             k = console.kernel
-            cfg = k.store.load()
+            k.store.load()
+            cfg = k.store.snapshot()  # 校验通过再发布，避免错误请求部分生效
             payload = payload or {}
             for key in ("report_time", "quiet_start", "quiet_end"):
                 if key in payload and util.parse_hhmm(str(payload[key]), None) is None:
@@ -362,6 +380,8 @@ class WebConsole:
                 except HotkeyError as exc:
                     return JSONResponse({'ok': False, 'error': str(exc)}, status_code=400)
             mapping = {
+                "quiet_enabled": ("alerts", bool),
+                "stop_hotkey_enabled": ("ui", bool),
                 "remote_stop_enabled": ("ui", bool),
                 "no_catch": ("alerts", bool),
                 "remote_start_enabled": ("ui", bool),
@@ -389,15 +409,24 @@ class WebConsole:
                 "autostart": ("ui", bool),
                 "log_retention_days": ("ui", int),
             }
+            unknown = set(payload) - set(mapping) - {'remote_start_hotkey', 'remote_stop_hotkey', 'radiant_use_host_screenshot', 'radiant_screenshot_wait_ms', 'radiant_screenshot_dir'}
+            if unknown:
+                return JSONResponse({'ok': False, 'error': '未知设置项：' + ', '.join(sorted(unknown))}, status_code=400)
             autostart_changed = False
             for key, (section, caster) in mapping.items():
                 if key not in payload:
                     continue
                 value = payload[key]
+                if caster is bool and type(value) is not bool:
+                    return JSONResponse({'ok': False, 'error': f'{key} 必须为布尔值'}, status_code=400)
+                if caster is int and (type(value) is not int):
+                    return JSONResponse({'ok': False, 'error': f'{key} 必须为整数'}, status_code=400)
+                if caster is str and not isinstance(value, str):
+                    return JSONResponse({'ok': False, 'error': f'{key} 必须为文本'}, status_code=400)
                 try:
                     value = caster(value)
                 except (TypeError, ValueError):
-                    continue
+                    return JSONResponse({'ok': False, 'error': f'{key} 格式无效'}, status_code=400)
                 section_obj = getattr(cfg, section)
                 if key == "screenshot_min_interval_sec":
                     value = max(8, min(120, value))
@@ -407,10 +436,10 @@ class WebConsole:
                     value = max(1, min(1440, value))
                 setattr(section_obj, key, value)
                 if key == "autostart":
-                    autostart_changed = True
+                    autostart_changed = value != k.store.config.ui.autostart
+            if autostart_changed and not _sync_autostart(cfg.ui.autostart):
+                return JSONResponse({'ok': False, 'error': '写入开机自启失败，设置未保存'}, status_code=500)
             k.store.save(cfg)
-            if autostart_changed:
-                _sync_autostart(cfg.ui.autostart)
             return {"ok": True}
 
         # ------------------------------ 白名单
@@ -547,10 +576,6 @@ def _tail_filtered(path: Path, lines: int = 80, max_bytes: int = 2 * 1024 * 1024
     return selected
 
 
-def _sync_autostart(enabled: bool) -> None:
-    try:
-        from ..daemon.autostart import set_autostart
-
-        set_autostart(enabled)
-    except Exception:
-        pass
+def _sync_autostart(enabled: bool) -> bool:
+    from ..daemon.autostart import set_autostart
+    return set_autostart(enabled)

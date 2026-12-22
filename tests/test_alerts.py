@@ -112,6 +112,7 @@ def test_normal_completion_not_sent_by_default(tmp_path):
 
 def test_quiet_hours_suppress_non_critical(tmp_path):
     cfg = settings.Config()
+    cfg.alerts.quiet_enabled = True
     cfg.alerts.quiet_start = "00:00"
     cfg.alerts.quiet_end = "23:59"
     cfg.alerts.notify_completion = True
@@ -212,6 +213,7 @@ def test_radiant_catch_notification(temp_home):
     history = HistoryIndex(hub, perf)
     state = LiveState(hub, events, perf, StatsSource(hub), HostConfigSource(hub), history)
     cfg = settings.Config()
+    cfg.alerts.quiet_enabled = True
     cfg.alerts.quiet_start = "00:00"
     cfg.alerts.quiet_end = "23:59"  # 全天静默，验证 critical 仍可发出
     sent: list[str] = []
@@ -308,6 +310,68 @@ def test_periodic_status_push(temp_home):
     assert len(sent) == 2, "到达间隔后应再推一条"
 
 
+def test_start_notification_is_independent_of_periodic_status_options(tmp_path):
+    cfg = settings.Config()
+    cfg.alerts.quiet_start = cfg.alerts.quiet_end = '00:00'
+    cfg.alerts.periodic_on_start = True
+    cfg.alerts.periodic_enabled = False
+    cfg.alerts.status_screenshot = False
+    engine, sender, _ = _engine(tmp_path, cfg)
+    event = _event('开始执行任务, 数量: 1', action='MaaPetit_CoastalFishing', kind='session_start')
+    async def run():
+        await engine.handle_new_events([event])
+    asyncio.run(run())
+    assert len(sender.messages) == 1
+    assert '海岸巡逻自动钓鱼' in sender.messages[0][0]
+
+
+def test_run_observer_start_and_completion(tmp_path, monkeypatch):
+    from types import SimpleNamespace as NS
+    from unittest.mock import AsyncMock
+    from maapetit_bot.sources.runtime import Runtime
+    from maapetit_bot.render import cards
+    cfg = settings.Config()
+    cfg.alerts.notify_completion = True
+    cfg.alerts.quiet_start, cfg.alerts.quiet_end = '00:00', '23:59'
+    engine, sender, _ = _engine(tmp_path, cfg)
+    snap = engine.state.snapshot()
+    snap.host_alive, snap.host_pids = True, [22]
+    monkeypatch.setattr(engine.state, 'snapshot', lambda **kw: snap)
+    capture = AsyncMock(return_value=NS(ok=True, source='screen', jpeg=b'fresh'))
+    engine.shots = NS(capture=capture)
+    async def run():
+        for offset in (0, 125):
+            at = datetime.now().astimezone() + timedelta(seconds=offset)
+            snap.current = NS(action='MaaPetit_InlandLakeFishing', pid=22, started_at=at, last_message='开始', last_event_at=at)
+            snap.current_label = '鱼塘自动钓鱼'
+            snap.runtime = Runtime('running', at.timestamp())
+            await engine.observe_run(snap)
+            await engine.observe_run(snap)
+            assert sender.messages[-1] == (cards.status_card(snap), [b'fresh'])
+            snap.current = None
+            snap.runtime = Runtime('idle', at.timestamp(), at.timestamp()+120, 'completed')
+            await engine.observe_run(snap)
+            await engine.observe_run(snap)
+            assert '已完成' in sender.messages[-1][0] and '2 分钟' in sender.messages[-1][0]
+            assert '上轮' in sender.messages[-1][0] and sender.messages[-1][1] is None
+    asyncio.run(run())
+    assert len(sender.messages) == 4 and capture.await_count == 2
+    capture.assert_awaited_with(fresh=True)
+
+
+def test_pause_resume_notifications(tmp_path):
+    cfg = settings.Config()
+    cfg.alerts.quiet_start = cfg.alerts.quiet_end = '00:00'
+    engine, sender, _ = _engine(tmp_path, cfg)
+    engine.state.events.current = SessionState(action='MaaPetit_CoastalFishing', started_at=datetime.now().astimezone(), last_event_at=datetime.now().astimezone())
+    async def run():
+        await engine.handle_runtime_transitions([('paused', 100, (1, 100)), ('resumed', 110, (1, 100))])
+    asyncio.run(run())
+    assert [text for text, _ in sender.messages] == [
+        '任务已暂停 · 海岸巡逻自动钓鱼', '任务已恢复 · 海岸巡逻自动钓鱼'
+    ]
+
+
 def test_restarted_bot_seeds_existing_session_without_duplicate_start(tmp_path):
     cfg = settings.Config()
     cfg.alerts.periodic_on_start = True
@@ -378,7 +442,7 @@ def test_duplicate_start_event_sends_one_status_with_screenshot(tmp_path):
     class Shot:
         calls = 0
 
-        async def capture(self):
+        async def capture(self, *, fresh=False):
             self.calls += 1
             return type("Result", (), {"ok": True, "jpeg": b"jpeg"})()
 
@@ -416,7 +480,7 @@ def test_near_duplicate_start_with_different_pid_sends_one_status(tmp_path):
     class Shot:
         calls = 0
 
-        async def capture(self):
+        async def capture(self, *, fresh=False):
             self.calls += 1
             return type("Result", (), {"ok": True, "jpeg": b"jpeg", "source": "screen"})()
 
@@ -453,7 +517,7 @@ def test_concurrent_start_status_sends_one_text_and_one_image(tmp_path):
     class Shot:
         calls = 0
 
-        async def capture(self):
+        async def capture(self, *, fresh=False):
             self.calls += 1
             await asyncio.sleep(0)
             return type("Result", (), {"ok": True, "jpeg": b"jpeg", "source": "screen"})()
@@ -650,7 +714,7 @@ def test_status_restart_and_screenshot_fallback(tmp_path):
     engine.send = sender
     step = iter([SimpleNamespace(ok=True, jpeg=b'old', source='onerror'), RuntimeError(),
                  SimpleNamespace(ok=True, jpeg=b'new', source='screen')])
-    async def capture_once():
+    async def capture_once(*, fresh=False):
         item = next(step)
         if isinstance(item, Exception):
             raise type(item)(str(item))
@@ -682,6 +746,7 @@ def test_daily_quiet_unavailable_recovery_and_restart(tmp_path,monkeypatch):
     now = util.now_local().replace(hour=9,minute=0)
     monkeypatch.setattr(util,'now_local',lambda:now)
     cfg = settings.Config()
+    cfg.alerts.quiet_enabled = True
     cfg.alerts.quiet_start, cfg.alerts.quiet_end = '08:00','10:00'
     engine,sender,_ = _engine(tmp_path,cfg)
     asyncio.run(engine._tick_daily())

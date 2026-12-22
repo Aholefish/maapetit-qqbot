@@ -74,7 +74,7 @@ header{margin-bottom:24px;gap:10px}h1{font-size:24px;letter-spacing:-.6px}h2{fon
 .hero{display:flex;align-items:center;position:relative;overflow:hidden;isolation:isolate;background:linear-gradient(100deg,#103f4b 30%,#186466 59%,#afe4d4);min-height:208px;border-radius:18px;color:white;padding:26px 30px}.hero svg{position:absolute;height:100%;right:0;bottom:0;z-index:-2;max-width:62%}.hero:before{content:'';position:absolute;inset:0;z-index:-1;background:linear-gradient(90deg,#103f4b 12%,#104751 38%,transparent 76%)}.hero-copy{width:60%;overflow-wrap:anywhere}.hero .k,.runtime{color:#c3e5e1;font-size:13px}#c-task{font-weight:650;font-size:clamp(24px,2.4vw,34px);margin:5px 0}#c-task-note{color:#e0f5ee;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}.runtime{margin-top:22px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}.runtime strong{font-size:18px;color:white}.runtime span{font-size:12px}
 .metrics,.overview-grid{display:grid;gap:16px;grid-template-columns:repeat(3,minmax(0,1fr))}.metrics .card{padding:18px 22px}.overview-grid{grid-template-columns:minmax(0,1fr) minmax(270px,32%);align-items:start}.events{grid-area:1/1}.session{grid-area:1/2}.kv{grid-template-columns:100px minmax(0,1fr);row-gap:12px;overflow-wrap:anywhere}.session .kv{grid-template-columns:74px minmax(0,1fr)}.session .kv .k{margin:0}.hr{margin:18px 0}
 #recent-events,#alerts{max-height:340px}#recent-events,#alerts,#log-table,#cmd-table,#diag-result,#wl-list,#pending-openids{overflow:auto;scrollbar-width:thin}table{font-size:13px}td,th{padding:12px 10px;vertical-align:middle;line-height:1.6}th{background:#f3f7f7;position:sticky;top:0;z-index:1}td{overflow-wrap:anywhere}td:first-child{color:#526c77}.tag{white-space:nowrap;font-size:12px;padding:2px 8px}.empty{background:#f7fafa;border-radius:10px;padding:32px 12px}.hint,.sub{font-size:13px}.mono{font-family:Consolas,monospace}pre{line-height:1.8}#report-text pre,#fishing-text pre,#bench-result pre{font-size:14px;overflow-wrap:anywhere}
-button.act{font-weight:500;padding:9px 16px;border-radius:9px;min-height:38px}button.act:hover{background:#075954}button.act.ghost:hover{background:var(--accent-soft);border-color:#b0d8d1;color:var(--accent)}button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px solid #54b9ae;outline-offset:2px}input,select,textarea{min-width:0;max-width:100%;padding:10px 12px}label.field{min-width:0;font-weight:500}label.inline{margin:0;padding:11px 0;border-top:1px solid #edf2f2;cursor:pointer;gap:12px}label.inline input{appearance:none;flex:none;width:36px;height:21px;padding:3px;border:none;border-radius:16px;background:#a3b4bc;cursor:pointer;margin:0}label.inline input:checked{background:var(--accent)}label.inline input:before{display:block;content:'';width:15px;height:15px;background:white;border-radius:50%}label.inline input:checked:before{transform:translateX(15px)}.inline+.grid{margin-top:14px}.grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:14px}.shot{display:block;margin-inline:auto}#settings-msg{color:var(--accent)}
+button.act{font-weight:500;padding:9px 16px;border-radius:9px;min-height:38px}button.act:hover{background:#075954}button.act.ghost:hover{background:var(--accent-soft);border-color:#b0d8d1;color:var(--accent)}button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px solid #54b9ae;outline-offset:2px}input,select,textarea{min-width:0;max-width:100%;padding:10px 12px}label.field{min-width:0;font-weight:500}label.inline{margin:0;padding:11px 0;border-top:1px solid #edf2f2;cursor:pointer;gap:12px}label.inline input{appearance:none;flex:none;width:36px;height:21px;padding:3px;border:none;border-radius:16px;background:#a3b4bc;cursor:pointer;margin:0}label.inline input:checked{background:var(--accent)}label.inline input:before{display:block;content:'';width:15px;height:15px;background:white;border-radius:50%}label.inline input:checked:before{transform:translateX(15px)}.inline+.grid{margin-top:14px}.grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:14px}.shot{display:block;margin-inline:auto}#settings-msg{color:var(--accent)}#settings-msg:not(:empty){position:fixed;bottom:20px;right:24px;padding:12px 18px;border-radius:12px;background:var(--card,white);box-shadow:0 4px 22px #13284826;z-index:10;max-width:75vw;pointer-events:none}
 @media(max-width:1050px){.overview-grid{grid-template-columns:1fr}.session,.events{grid-area:auto}.session .kv{grid-template-columns:96px minmax(0,1fr)}#sync{display:block;order:5;width:100%}.hero-copy{width:66%}.hero:before{background:linear-gradient(90deg,#103f4b 30%,#104751e6 54%,transparent 88%)}}
 @media(max-width:900px){.console .wrap{padding:0 20px 30px}aside{position:static;width:auto;margin:0 -20px 22px;padding:16px 20px 10px;display:grid;grid-template-columns:1fr auto;border:0;border-bottom:1px solid var(--line)}.brand{padding:0;font-size:18px}.brand svg{width:34px}.side-end{grid-area:1/2;border:0;margin:auto 0;padding:0;text-align:right}.side-end .sub{margin:0;font-size:11px}nav{display:flex;grid-column:1/-1;overflow:auto;flex-wrap:nowrap;margin:14px 0 0;padding-bottom:4px}nav small{display:none}nav button,nav button.on{padding:10px;gap:6px;font-size:13px}#sync{width:auto;order:0}}
 @media(max-width:650px){.console .wrap{padding-inline:14px}aside{margin-inline:-14px;padding-inline:14px}.card,.metrics .card{padding:16px;border-radius:13px}.metrics{grid-template-columns:1fr 1fr;gap:10px}.metrics .card:first-child{grid-column:1/-1}.card .v{font-size:22px}.hero{padding:20px;min-height:180px}.hero-copy{width:78%}.hero svg{max-width:83%;right:-16%}.hero:before{background:linear-gradient(90deg,#103f4b 12%,#104751e8 57%,transparent)}.runtime{margin-top:14px}#c-limit{display:none}h1{font-size:21px}header{gap:6px;margin-bottom:16px}header>span[style]{flex-basis:100%!important;height:0}.pill{font-size:11px;padding:4px 7px}#sync{margin-left:auto}td,th{padding:10px 7px}table{min-width:480px}.kv{grid-template-columns:80px minmax(0,1fr)}.grid{grid-template-columns:1fr}.section,.overview-grid{margin-bottom:12px}.overview-grid{gap:12px}}
@@ -121,7 +121,8 @@ CONSOLE_HTML = """<!DOCTYPE html>
   <div class="hero section">
     <button class="act round-link" onclick="go('report')">查看统计报表</button>
     <div class="hero-copy"><div class="k">当前任务</div><div id="c-task">—</div><div id="c-task-note"></div>
-    <div class="runtime">已运行 <strong id="c-elapsed">—</strong><span id="c-limit"></span></div></div>
+    <div class="runtime">已运行 <strong id="c-elapsed">—</strong><span id="c-limit"></span></div>
+    <div class="row" style="margin-top:14px"><button id="control-start" class="act" onclick="controlTask('start')">启动当前自动流</button><button id="control-stop" class="act ghost" onclick="controlTask('stop')">停止当前自动流</button><span class="hint" id="control-note" role="status"></span></div></div>
   </div>
   <div class="metrics section">
     <div class="card"><div class="k">今日任务</div><div class="v" id="c-today">—</div><div class="note" id="c-today-note"></div></div>
@@ -206,7 +207,21 @@ CONSOLE_HTML = """<!DOCTYPE html>
 
 <section id="tab-settings" class="panel">
   <div class="card section">
-    <h2>推送与告警</h2>
+    <h2>运行控制</h2>
+    <p class="hint">仅控制本机当前自动流；操作前会复核宿主进程和任务状态，并按已配置的 MaaPetit 全局快捷键发送一次。请先在宿主设置对应快捷键。面板按钮不受 QQ 白名单限制，控制台仅绑定本机。</p>
+    <div class="grid">
+      <label class="field">开始当前自动流快捷键<input id="s-start-hotkey" placeholder="Ctrl+Alt+F10" onkeydown="recordStartHotkey(event)"><span class="hint">在 MaaPetit 中设置相同的全局快捷键。仅支持 F1-F12 配合 Ctrl/Alt/Shift，排除 F5、F12。可能由前台程序接收，请避免冲突；宿主与机器人权限需一致，锁屏时不可用。</span></label>
+      <label class="field">停止当前自动流快捷键<input id="s-stop-hotkey" placeholder="F11" onkeydown="recordStartHotkey(event)"><span class="hint">默认 F11；需与 MaaPetit「停止当前自动流」全局快捷键一致。</span></label>
+    </div>
+    <label class="inline"><input type="checkbox" id="s-start-enabled"> 允许白名单通过 QQ /启动（仅空闲时发送一次快捷键）</label>
+    <label class="inline"><input type="checkbox" id="s-stop-master" onchange="syncOptions()"> 启用停止快捷键（控制台和 QQ）</label>
+    <label class="inline"><input type="checkbox" id="s-stop-enabled"> 允许白名单 QQ 停止（/停止，仅运行时发送一次快捷键）</label>
+    <button class="act" onclick="saveSettings()">保存设置</button>
+  </div>
+  <div class="card section">
+    <h2>消息推送与告警</h2>
+    <label class="inline"><input type="checkbox" id="s-quiet-enabled" onchange="syncOptions()"> 启用免打扰（本机时间，支持跨午夜）</label>
+    <p class="hint">开启后，时段内不发启动、完成、暂停和定时通知，日报延后，紧急告警仍发送。关闭后保留时间设置。</p>
     <div class="grid">
       <label class="field">日报时间<input id="s-report-time" type="time" required></label>
       <label class="field">免打扰开始<input id="s-quiet-start" placeholder="01:00"></label>
@@ -221,9 +236,8 @@ CONSOLE_HTML = """<!DOCTYPE html>
     <label class="inline"><input type="checkbox" id="s-silent-on"> 长时间无进展提示</label>
     <label class="inline"><input type="checkbox" id="s-daily"> 每日推送日报（本机时间，统计日从 06:00 开始，发送上一统计日）</label>
     <label class="inline"><input type="checkbox" id="s-completion"> 任务正常完成也推送</label>
-  </div>
-  <div class="card section">
-    <h2>定时推送本轮统计</h2>
+    <h3>任务开始与定时推送</h3>
+    <p class="hint">任务开始立即发送「状态」文案，不依赖定时推送。要收到实时全屏，请同时开启远程截图和附图。</p>
     <p class="hint">有钓鱼数据时推送本轮统计图。开启截图后，整张桌面会嵌入图底部，可能包含其他窗口。手动 /状态 单独回复任务文字与全屏截图，受远程截图总开关控制。</p>
     <label class="inline"><input type="checkbox" id="s-periodic"> 按间隔推送本轮统计</label>
     <label class="inline"><input type="checkbox" id="s-periodic-start"> 任务开始时立即推一条</label>
@@ -231,22 +245,21 @@ CONSOLE_HTML = """<!DOCTYPE html>
     <div class="grid">
       <label class="field">推送间隔（分钟）<input id="s-periodic-min" type="number" min="1" max="1440"></label>
     </div>
-  </div>
-  <div class="card section">
+    <h3>截图与渔获提醒</h3>
     <label class="inline"><input type="checkbox" id="s-no-catch"> 无渔获提醒（需同时在 MaaPetit 任务选项里勾选「连续 5 分钟无渔获时提醒」）</label>
-    <h2>空闲时远程启动 / 运行时远程停止</h2>
-    <label class="inline"><input type="checkbox" id="s-start-enabled"> 允许白名单发送 /启动，仅在确认无任务时发送一次快捷键</label>
-    <label class="field">宿主开始任务快捷键<input id="s-start-hotkey" placeholder="Ctrl+Alt+F10" onkeydown="recordStartHotkey(event)"></label>
-    <p class="hint">请在 MaaPetit 开启全局快捷键，并将“开始当前自动流”设为相同组合。点击输入框后按组合键即可录入，也可手工输入。启动 MaaPetit 当前选中的自动流，不自动选择上次任务。机器人不读取或修改宿主设置，不切换窗口。发送的按键可能被前台程序接收，请确保没有快捷键冲突。仅支持 F1-F12 配合 Ctrl/Alt/Shift，排除 F5、F12。宿主与机器人权限需一致，锁屏时不可用。</p>
-    <label class="inline"><input type="checkbox" id="s-stop-enabled"> 允许远程停止（/停止）</label>
-    <label class="field">宿主停止任务快捷键<input id="s-stop-hotkey" placeholder="F11" onkeydown="recordStartHotkey(event)"></label>
-    <p class="hint">请开启 MaaPetit「设置 → 快捷键 → 全局快捷键」，并与「停止当前自动流」保持一致（默认 F11）。仅白名单 QQ 私聊且确认任务运行时发送一次，不杀进程、不改宿主。按键可能被前台程序接收，请避免冲突。</p>
-    <h2>截图与自启</h2>
     <label class="inline"><input type="checkbox" id="s-shot"> 允许远程截图</label>
     <label class="inline"><input type="checkbox" id="s-radiant"> 焕彩推送优先使用宿主截图（独立于远程截图开关）</label>
     <label>等待上限（毫秒）<input type="number" id="s-rad-wait" min="500" max="10000"></label>
     <label>宿主截图目录<input id="s-rad-dir" maxlength="512" placeholder="默认 config/fishing_screenshots"></label>
     <p>请在 MaaPetit 开启「焕彩鱼获自动截图」并保留 UID 遮挡。找不到宿主图或关闭优先开关时，若允许远程截图，会发送整个桌面，可能包含 UID 和其他窗口。</p>
+    <div class="grid">
+      <label class="field">常规截图最小间隔（秒，手动截图和新鲜帧除外）<input id="s-shot-interval" type="number" min="8" max="120"></label>
+      <label class="field">截图复用缓存（秒）<input id="s-shot-cache" type="number" min="5" max="120"></label>
+    </div>
+    <button class="act" onclick="saveSettings()">保存设置</button>
+  </div>
+  <div class="card section">
+    <h2>自启动与托盘</h2>
     <label class="inline"><input type="checkbox" id="s-autostart"> 开机自动启动</label>
     <div class="grid">
       <label class="field">托盘图标
@@ -256,8 +269,6 @@ CONSOLE_HTML = """<!DOCTYPE html>
           <option value="off">不显示</option>
         </select>
       </label>
-      <label class="field">常规截图最小间隔（秒，手动截图和新鲜帧除外）<input id="s-shot-interval" type="number" min="8" max="120"></label>
-      <label class="field">截图复用缓存（秒）<input id="s-shot-cache" type="number" min="5" max="120"></label>
       <label class="field">日志保留（天）<input id="s-retention" type="number" min="3" max="90"></label>
     </div>
     <div class="row"><button class="act" onclick="saveSettings()">保存设置</button><span class="hint" id="settings-msg"></span></div>
@@ -374,6 +385,11 @@ async function refresh(){
     const phaseLabel = s.task.running ? '运行中' : !host.alive ? '宿主未启动' : ({idle:'空闲',preparing:'准备中'})[s.task.phase] || '状态待确认';
     $('c-task').textContent = s.task.label || phaseLabel;
     $('c-task-note').textContent = s.task.running && s.task.last_message || phaseLabel;
+    $('c-task-note').textContent = s.task.phase === 'running' && s.task.paused ? '宿主已暂停当前自动流' : $('c-task-note').textContent;
+    $('control-start').disabled = !host.alive || s.task.phase !== 'idle';
+    $('control-stop').disabled = !s.task.running || !s.task.stop_hotkey_enabled;
+    $('control-start').title = $('control-start').disabled ? '仅在宿主已启动且自动流空闲时可用' : '';
+    $('control-stop').title = !s.task.stop_hotkey_enabled ? '请先在运行控制启用停止快捷键' : (!s.task.running ? '仅在确认任务运行时可用' : '');
     $('c-elapsed').textContent = s.task.has_detail ? fmtMin(s.task.elapsed_minutes) : '—';
     $('c-limit').textContent = s.task.running
       ? '仅汇报实际运行时长'
@@ -412,6 +428,18 @@ function renderAlerts(alerts){
   const kinds = {status_start:'任务开始',status_periodic:'间隔通知',daily:'日报',stopped:'异常停止',completion:'完成',radiant:'焕彩',host_exit:'宿主退出',silent:'静默任务',streak:'连续失败'};
   const rows = alerts.slice(0,8).map(a=>`<tr><td class="mono" style="white-space:nowrap">${esc(a.at)}<br>${esc(kinds[a.kind] || a.kind)}</td><td><span class="tag ${a.sent?'ok':a.status==='发送失败'?'bad':''}">${esc(a.status)}</span><div class="hint">${esc(a.detail)}</div></td><td style="white-space:pre-wrap">${esc(a.text)}</td></tr>`).join('');
   $('alerts').innerHTML = `<table><thead><tr><th>时间</th><th>状态</th><th>内容</th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+
+async function controlTask(action){
+  const button = $('control-'+action), note = $('control-note');
+  if(button.disabled) return;
+  button.disabled = true; note.textContent = action==='start' ? '校验空闲状态并发送快捷键…' : '校验运行状态并发送快捷键…';
+  try{
+    const result = await api('/api/control/'+action, {method:'POST'});
+    note.textContent = result.detail;
+    await refresh();
+  }catch(e){ note.textContent = '控制失败：'+e.message; }
+  finally { await refresh(); }
 }
 
 async function loadLogs(){
@@ -487,9 +515,17 @@ function recordStartHotkey(e){
   if(e.metaKey || ['F5','F12'].includes(e.key)){ $('settings-msg').textContent='不支持此快捷键'; return; }
   e.target.value = [e.ctrlKey?'Ctrl':'',e.altKey?'Alt':'',e.shiftKey?'Shift':'',e.key].filter(Boolean).join('+');
 }
+function syncOptions(){
+  $('s-stop-enabled').disabled = !$('s-stop-master').checked;
+  $('s-quiet-start').disabled = $('s-quiet-end').disabled = !$('s-quiet-enabled').checked;
+  $('s-status-shot').disabled = !$('s-shot').checked;
+}
 async function loadSettings(){
   try{
     const s = await api('/api/settings');
+    $('s-quiet-enabled').checked = s.quiet_enabled;
+    $('s-stop-master').checked = s.stop_hotkey_enabled;
+    $('s-shot').onchange = syncOptions;
     $('s-report-time').value = s.report_time; $('s-quiet-start').value = s.quiet_start; $('s-quiet-end').value = s.quiet_end;
     $('s-dedupe').value = s.dedupe_minutes; $('s-streak').value = s.streak_threshold; $('s-silent').value = s.silent_minutes;
     $('s-task-stopped').checked = s.task_stopped; $('s-host-exit').checked = s.host_exit;
@@ -510,6 +546,7 @@ async function loadSettings(){
     $('s-tray-mode').value = !s.tray_enabled ? 'off' : (s.tray_follow_host ? 'follow' : 'always');
     $('s-shot-interval').value = s.screenshot_min_interval_sec; $('s-shot-cache').value = s.screenshot_cache_sec;
     $('s-retention').value = s.log_retention_days;
+    syncOptions();
     $('wl-list').innerHTML = (s.whitelist.length ? s.whitelist.map(w=>`<div class="row" style="justify-content:space-between;border-bottom:1px solid #f1f2f5;padding:6px 0"><span class="mono">${esc(w)}</span><button class="act ghost" onclick="removeWhitelist('${esc(w)}')">移除</button></div>`).join('') : '<div class="empty">白名单为空：机器人不会回复任何人</div>');
     const p = s.pending_openids || [];
     $('pending-openids').innerHTML = p.length ? p.map(o=>`<div class="row" style="justify-content:space-between;border-bottom:1px solid #f1f2f5;padding:6px 0"><span class="mono">${esc(o)}</span><button class="act" onclick="approveOpenid('${esc(o)}')">加入白名单</button></div>`).join('') : '<div class="empty">暂无</div>';
@@ -522,6 +559,8 @@ async function saveSettings(){
     radiant_screenshot_wait_ms: +$('s-rad-wait').value,
     radiant_screenshot_dir: $('s-rad-dir').value.trim(),
     no_catch: $('s-no-catch').checked,
+    quiet_enabled: $('s-quiet-enabled').checked,
+    stop_hotkey_enabled: $('s-stop-master').checked,
     remote_stop_enabled: $('s-stop-enabled').checked,
     remote_stop_hotkey: $('s-stop-hotkey').value.trim(),
     remote_start_enabled: $('s-start-enabled').checked,
@@ -541,6 +580,8 @@ async function saveSettings(){
   };
   try{
     await api('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)});
+    await loadSettings();
+    await refresh();
     $('settings-msg').textContent = '已保存 · '+new Date().toLocaleTimeString();
   }catch(e){ $('settings-msg').textContent = '保存失败：'+e.message; }
 }

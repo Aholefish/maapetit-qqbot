@@ -33,7 +33,7 @@ def test_status_stats_logs(temp_home, host_path):
         unknown = await kernel.handle_text("今天天气怎么样")
         assert "没听懂" in unknown.text
         stop = await kernel.handle_text("停止")
-        assert "MXU" in stop.text
+        assert 'QQ 停止未启用' in stop.text and 'MXU' not in stop.text
         return status
 
     asyncio.run(run())

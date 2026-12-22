@@ -120,7 +120,9 @@ class SessionState:
 
 _CRITICAL_MARKERS = ("失败现场", "动作返回失败", "不可用", "耗尽", "崩溃", "异常退出", "无法")
 _WARN_MARKERS = ("超时", "失败", "异常", "取消本次", "错误", "重试")
-_START_MARKERS = ("开始", "已启动", "启动…", "启动...")
+_START_MARKERS = ("开始", "已启动", "启动…", "启动...", "开始执行任务")
+_PAUSE_MARKERS = ("已暂停", "任务暂停", "自动流已暂停", "暂停当前自动流")
+_RESUME_MARKERS = ("已恢复", "继续执行任务", "任务继续运行", "自动流已恢复")
 _STOP_SUMMARY = re.compile(r"已停止[：:]")
 _FAILURE_REASON = re.compile(r"已停止[：:](?P<reason>[^。；]*)")
 _HEARTBEAT_ACTIONS = {"MaaPetit_Daily_Message"}
@@ -165,6 +167,12 @@ def classify(action: str, message: str) -> tuple[str, str]:
     if any(v in text for v in _SESSION_END_VERBS):
         # 只有停止语义、没有统计：先记为 soft stop，等收尾汇总句到达后再合并关闭
         return "info", "stopping"
+    if any(marker in text for marker in _PAUSE_MARKERS):
+        return "info", "session_paused"
+    if any(marker in text for marker in _RESUME_MARKERS):
+        return "info", "session_resumed"
+    if action.startswith("MaaPetit_") and ("开始执行任务" in text or "任务已提交" in text):
+        return "info", "session_start"
     # 0.3.0-beta.2 巡逻预判会在位移不确定时改用水域检查，不代表会话终止。
     # 显式失败、停止与汇总已优先处理；保留其他致命标记和非巡逻事件的判定。
     if (re.search(r'巡逻预判[：:]\s*镜头位移无法确认', text)

@@ -12,6 +12,7 @@ class Runtime:
     finish: float = 0
     outcome: str = ''
     ids: tuple = ()
+    paused: bool = False
 
 
 def parse_runtime(text, rows, born, now):
@@ -20,6 +21,7 @@ def parse_runtime(text, rows, born, now):
         return Runtime()
     start = submitted = finished = ready = 0
     ids = ()
+    paused = False
     overlapping = False
     for line in text.splitlines():
         if not any(tag in line for tag in ('[App]', '[Task]', '[MAA]')):
@@ -39,6 +41,7 @@ def parse_runtime(text, rows, born, now):
             # terminal marker was lost during log rotation/truncation.
             if not start or finished or submitted:
                 start, ids, submitted, finished = stamp, (), 0, 0
+                paused = False
                 overlapping = False
         elif '[MAA] 任务已提交' in line or ('[Task]' in line and '任务已提交' in line):
             match = re.search(r'(?:task_ids|taskIds):\s*\[([\d, ]+)\]\s*$', line)
@@ -54,6 +57,10 @@ def parse_runtime(text, rows, born, now):
             if finished or not start:
                 start, ids, finished = stamp, (), 0
             submitted = stamp
+            if kind == 'paused':
+                paused = True
+            elif kind in ('task-progress', 'running'):
+                paused = False
         elif kind and kind.startswith(('run-', 'task-')) and kind != 'run-finished':
             # A new lifecycle marker must never leave an old idle state actionable.
             if not start or finished:
@@ -63,7 +70,7 @@ def parse_runtime(text, rows, born, now):
     if overlapping:
         return Runtime()
     if start and not finished:
-        return Runtime('running' if submitted else 'preparing', start, ids=ids)
+        return Runtime('running' if submitted else 'preparing', start, ids=ids, paused=paused)
     if finished:
         if any((r.get('startedAt') or 0) / 1000 > finished + 1 for r in rows):
             return Runtime()

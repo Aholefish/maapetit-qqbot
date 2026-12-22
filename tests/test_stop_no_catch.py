@@ -95,6 +95,15 @@ def test_concurrent(running, monkeypatch):
     send.assert_called_once()
 
 
+def test_stop_master_blocks_local_and_qq(running):
+    e, cfg, snap, send = running
+    cfg.ui.stop_hotkey_enabled = False
+    from maapetit_bot.core.router import route
+    for local in (True, False):
+        assert '快捷键已关闭' in asyncio.run(e._stop('owner', route('/停止'), local=local)).text
+    send.assert_not_called()
+
+
 def test_api(temp_home):
     store = settings.ConfigStore()
     web = WebConsole(NS(store=store, qq=None))
@@ -103,11 +112,20 @@ def test_api(temp_home):
     async def run():
         defaults = await get()
         assert defaults['remote_stop_hotkey'] == 'F11'
+        assert defaults['quiet_enabled'] is False and defaults['stop_hotkey_enabled'] is True
+        assert (await post({'quiet_enabled': True, 'stop_hotkey_enabled': False}))['ok']
+        saved = settings.ConfigStore().load()
+        assert saved.alerts.quiet_enabled and not saved.ui.stop_hotkey_enabled
+        assert (await post({'remote_stop_hotkey': 'F9', 'quiet_enabled': 'false'})).status_code == 400
+        assert (await get())['remote_stop_hotkey'] == 'F11'
         for field in ['remote_stop_enabled', 'no_catch']:
             assert defaults[field] is False and CONSOLE_HTML.count(field) >= 2
             for v in ['true', 'false', 1, 0, None]:
                 assert (await post({field: v})).status_code == 400
         assert CONSOLE_HTML.count('remote_stop_hotkey') >= 2
+        assert CONSOLE_HTML.count('id="s-start-hotkey"') == 1
+        assert CONSOLE_HTML.count('id="s-stop-hotkey"') == 1
+        assert 'id="control-start"' in CONSOLE_HTML and 'id="control-stop"' in CONSOLE_HTML
         for v in ['Win+R', 'Alt+F4', 'F5', 'F12', 'Alt+Alt+F11']:
             assert (await post({'remote_stop_hotkey': v})).status_code == 400
         store.config.ui.remote_stop_hotkey = 'Legacy+Key'

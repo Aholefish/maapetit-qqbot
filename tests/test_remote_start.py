@@ -112,6 +112,20 @@ def test_change_and_confirmation(monkeypatch):
     send.assert_called_once()
 
 
+def test_local_console_start_bypasses_qq_toggle_but_keeps_host_gate(monkeypatch):
+    e, cfg, snap, send = engine(monkeypatch)
+    cfg.ui.remote_start_enabled = False
+    async def run():
+        result = await e._remote_start('console', local=True)
+        assert '暂未确认任务启动' in result.text
+    asyncio.run(run())
+    send.assert_called_once_with('Ctrl+Alt+F10')
+    snap.runtime = NS(phase='running')
+    e._last_start_at = 0
+    error, _ = asyncio.run(e._start_gate('console', local=True))
+    assert '正在运行' in error
+
+
 def test_settings_api(temp_home):
     from maapetit_bot.web.app import WebConsole
     from maapetit_bot import settings

@@ -347,6 +347,9 @@ class Daemon:
             core = Path(sys.executable).with_name("MaaPetitBotCore.exe")
             return [str(core if core.exists() else sys.executable), "serve"]
         root = Path(__file__).resolve().parents[3]
+        core = Path(sys.executable).with_name('MaaPetitBotCore.exe')
+        if Path(sys.executable).name.lower() == 'maapetitbotdaemon.exe' and core.is_file():
+            return [str(core), str(root / 'launcher.py'), 'serve']
         return [sys.executable, "-m", "maapetit_bot", "serve"]
 
     def _start_kernel(self) -> None:

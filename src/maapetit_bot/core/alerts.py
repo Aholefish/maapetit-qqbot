@@ -1,6 +1,6 @@
 """告警引擎：异常停止、连续失败、宿主退出、静默、日报（PRD FR-4）。
 
-去重（10 分钟同类一次）与免打扰（默认 01:00–05:40 仅放行失败/宿主退出）都在这里。
+去重（10 分钟同类一次）与免打扰（显式开启后按时段抑制普通通知）都在这里。
 """
 
 from __future__ import annotations
@@ -44,7 +44,7 @@ def _session_key(action: str, started_at: datetime | None) -> str:
 
 
 def _quiet(cfg, now: datetime) -> bool:
-    return util.in_range(now, util.parse_hhmm(cfg.alerts.quiet_start, now.time()),
+    return cfg.alerts.quiet_enabled is True and util.in_range(now, util.parse_hhmm(cfg.alerts.quiet_start, now.time()),
                          util.parse_hhmm(cfg.alerts.quiet_end, now.time()))
 
 
@@ -100,6 +100,9 @@ class AlertEngine:
         self._host_alive_prev: bool | None = None
         self._host_pid_prev = None
         self._watch_since = time.time()
+        self._monitor_started = self._watch_since
+        self._observed_task = ''
+        self._last_completion = None
         self._failure_cursor = self._watch_since
         self._failure_attempts = {}
         self._host_exit_at: datetime | None = None
@@ -227,6 +230,44 @@ class AlertEngine:
         finally:
             self._stop_checks.pop(generation, None)
 
+    async def observe_run(self, snap) -> None:
+        """D1 未给出开始或汇总时，以匹配的活动会话和宿主结果补齐通知。"""
+        if not self.enabled or not snap.host_alive or len(snap.host_pids) != 1:
+            return
+        run, task = snap.runtime, snap.current
+        if run.phase == 'running' and task and task.started_at:
+            start = task.started_at.timestamp()
+            if start < self._monitor_started or start < run.start - 2 or run.paused:
+                return
+            key = _session_key(task.action, task.started_at)
+            if self._observed_task == key:
+                return
+            self._observed_task = key
+            if self._session_seen != key:
+                await self.handle_new_events([Event(task.started_at, task.pid, task.action,
+                                                    '宿主已确认运行', kind='session_start')])
+        elif run.phase == 'idle' and run.finish and run.finish >= self._monitor_started:
+            previous = self._start_event
+            if not previous or not run.start - 2 <= previous.at.timestamp() <= run.finish:
+                return
+            self._start_event = None
+            self._session_seen = ''
+            if run.outcome == 'completed' and self.config().alerts.notify_completion:
+                end = datetime.fromtimestamp(run.finish).astimezone()
+                event = Event(end, previous.pid, previous.action, '', kind='session_end')
+                record = _session_from_event(event, previous, self.history.ledger)
+                await self._notify_completion(record, end)
+
+    async def _notify_completion(self, record, end):
+        # D1 汇总与宿主结果可能前后到达；仅合并同一轮，不屏蔽下一轮。
+        if (not self._start_event and self._last_completion and not record.started_at
+                and self._last_completion[0] == record.action
+                and abs((end - self._last_completion[1]).total_seconds()) < 5):
+            return
+        key = 'done:' + _session_key(record.action, record.started_at or end)
+        if await self._send(cards.alert_completion(record), None, 'completion', key, False):
+            self._last_completion = (record.action, end)
+
     # -- 事件入口
     async def handle_new_events(self, events: list[Event]) -> None:
         if not self.enabled:
@@ -239,13 +280,9 @@ class AlertEngine:
             if event.kind == 'session_end' and event.severity != 'critical' and previous and previous.action == event.action:
                 self._start_event = None
                 self._session_seen = ""
-                # 当前结束事件不能作为后续新一轮启动的去重基准。
-                previous = None
+                # 清除下一轮的去重基准，但保留局部 previous 用于本轮计时。
             if event.kind == "session_start":
                 self._generation += 1
-                from .state import task_category
-                if task_category(event.action) != 'fishing':
-                    continue
                 key = _session_key(event.action, event.at)
                 # 同一轮启动在宿主日志中可能出现不同 pid，或时间戳相差几秒。
                 # 只要动作相同、上一条启动仍在 30 秒窗口内，就视为同一轮，
@@ -261,8 +298,11 @@ class AlertEngine:
                 self._session_seen = key
                 self._periodic_key = _session_key(event.action, event.at)
                 self._last_periodic = time.monotonic()
-                if cfg.alerts.periodic_on_start:
-                    await self._send_status("status_start", f"{event.pid}:{key}")
+                await self._send_start_notification(event, label, key)
+                continue
+            if event.kind in ('session_paused', 'session_resumed'):
+                text = ('任务已暂停' if event.kind == 'session_paused' else '任务已恢复') + f' · {label}'
+                await self._send(text, None, kind=event.kind, key=f'{event.kind}:{event.pid}:{event.action}', critical=False)
                 continue
             if event.kind == "radiant":
                 name, cast = parse_radiant_catch(event.message)
@@ -291,13 +331,7 @@ class AlertEngine:
                                               if r.action == event.action and r.ended_at == event.at
                                               and r.started_at and r.started_at < event.at), None)
                 if record and not record.abnormal:
-                    await self._send(
-                        cards.alert_completion(record),
-                        None,
-                        kind="completion",
-                        key=f"done:{event.action}",
-                        critical=False,
-                    )
+                    await self._notify_completion(record, event.at)
 
     # -- 周期检查（宿主存活 / 连续失败 / 静默 / 日报）
     async def _tick_periodic(self, snap):
@@ -513,6 +547,13 @@ class AlertEngine:
         self.suppressed += 1
         self.history_records.append(AlertRecord(util.now_local(), kind, text, status=reason))
 
+    async def _send_start_notification(self, event: Event, label: str, session_key: str) -> bool:
+        cfg = self.config()
+        if not cfg.alerts.periodic_on_start:
+            self._suppress('status_start', f'任务已启动 · {label}', '启动通知已关闭')
+            return False
+        return await self._send_status('status_start', session_key)
+
     async def _send_status(self, kind: str, session_key: str, dedupe_key: str = '') -> bool:
         # 把状态文字和截图视为一个不可分割的投递单元；并发调用时第二次
         # 必须等待第一次完成后再由 _send 的状态记录判定为重复。
@@ -527,15 +568,13 @@ class AlertEngine:
         if key in self._dedupe:
             self._suppress(kind, '', '去重')
             return False
-        snap = self.state.snapshot()
-        if not self.enabled:
+        if not self.enabled or (kind == 'status_start' and not cfg.alerts.periodic_on_start):
             return False
-        if _quiet(cfg, util.now_local()):
-            self._suppress(kind, cards.status_card(snap), '静默抑制')
-            return False
+        snap = self.state.snapshot(max_age=0) if kind == 'status_start' else self.state.snapshot()
         text = cards.status_card(snap)
-        clock = util.now_local()
-        if _quiet(cfg, clock):
+        if kind == 'status_start' and self._start_event and not snap.current:
+            text = f'{self._label(self._start_event.action)} 已启动\n' + text
+        if _quiet(cfg, util.now_local()):
             self._suppress(kind, text, "静默抑制")
             return False
         images = None
@@ -544,7 +583,7 @@ class AlertEngine:
             detail = "截图服务不可用"
             if self.shots is not None:
                 try:
-                    shot = await self.shots.capture()
+                    shot = await self.shots.capture(fresh=True) if kind == 'status_start' else await self.shots.capture()
                     if shot.ok and shot.jpeg and getattr(shot, 'source', 'screen') == 'screen':
                         images = [shot.jpeg]
                         detail = f"全屏 · {getattr(shot, 'captured_at', '')}"
@@ -553,7 +592,7 @@ class AlertEngine:
                 except Exception as exc:
                     detail = f"截图失败：{type(exc).__name__}"
         cfg = self.config()
-        if not self.enabled or not (cfg.alerts.periodic_on_start if kind == 'status_start' else cfg.alerts.periodic_enabled):
+        if not self.enabled or (kind == 'status_periodic' and not cfg.alerts.periodic_enabled) or (kind == 'status_start' and not cfg.alerts.periodic_on_start):
             return False
         if not cfg.ui.screenshot_enabled or not cfg.alerts.status_screenshot:
             images, detail = None, '截图已关闭'
@@ -801,6 +840,14 @@ class AlertEngine:
     def recent(self) -> list[dict[str, object]]:
         return [r.as_dict() for r in reversed(self.history_records)]
 
+    async def handle_runtime_transitions(self, transitions) -> None:
+        if not self.enabled:
+            return
+        for kind, stamp, session in transitions:
+            phase = 'session_paused' if kind == 'paused' else 'session_resumed'
+            label = self._label(self.events.current.action) if self.events.current else '当前任务'
+            text = ('任务已暂停' if kind == 'paused' else '任务已恢复') + f' · {label}'
+            await self._send(text, None, kind=phase, key=f'{phase}:{session[0]}:{session[1]}:{int(stamp)}', critical=False)
 
     def mute(self, seconds: int = 1800) -> None:
         self.enabled = False

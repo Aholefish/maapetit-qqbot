@@ -29,6 +29,10 @@ def test_actual_lifecycle_sequence():
     assert phase(start) == 'preparing'
     assert phase(submit) == 'running'
     assert phase(submit + line(9, 'connected')) == 'running'
+    paused = parse_runtime(submit + line(10, 'paused'), [], t-1, t+60)
+    assert paused.phase == 'running' and paused.paused
+    resumed = parse_runtime(submit + line(10, 'paused') + line(15, 'task-progress'), [], t-1, t+60)
+    assert resumed.phase == 'running' and not resumed.paused
     assert phase(finish) == 'unknown'
     assert phase(finish, rows) == 'idle'
     assert phase(finish + line(27, 'preparing'), rows) == 'preparing'

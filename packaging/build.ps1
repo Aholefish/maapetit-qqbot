@@ -1,21 +1,11 @@
-# 开发环境安装与打包脚本（PowerShell，需在仓库根目录执行）
-$ErrorActionPreference = "Stop"
+$ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-
-Set-Location $root
-
-if (-not (Test-Path ".venv")) {
-    python -m venv .venv
-}
-& .\.venv\Scripts\python.exe -m pip install --upgrade pip
-& .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-if (Test-Path "requirements-dev.txt") {
-    & .\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
-}
-& .\.venv\Scripts\python.exe -m pytest -q
-
-Write-Host "构建 one-folder 安装目录…"
-& .\.venv\Scripts\pyinstaller.exe packaging\MaaPetitBot.spec --noconfirm --clean
-if ($LASTEXITCODE -ne 0) { throw '打包失败，请检查当前版本更新日志与构建输出。' }
-Write-Host "产物：dist\MaaPetitBot\（含 MaaPetitBotCore.exe / MaaPetitBotDaemon.exe）"
-Write-Host "下一步：用 Inno Setup 编译 installer\MaaPetitQQBot.iss"
+$python = Join-Path $root '.venv\Scripts\python.exe'
+$base = & $python -c "import sys; assert sys.version_info[:2] == (3,13); print(sys.base_prefix)"
+if ($LASTEXITCODE -ne 0) { throw 'Python 3.13 environment required' }
+$version = & $python -c "import runpy,sys; print(runpy.run_path(sys.argv[1])['__version__'])" (Join-Path $root 'src\maapetit_bot\__init__.py')
+if (!$version -or !([IO.File]::ReadAllText((Join-Path $root 'CHANGELOG.md')).Contains("## [$version]"))) { throw 'Missing version or changelog' }
+$compiler = @("$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe", "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+if (!$compiler) { $compiler = (Get-Command ISCC.exe).Source }
+& $compiler '/Q' "/DPythonRoot=$base" "/DAppVersion=$version" (Join-Path $root 'installer\MaaPetitQQBot.iss')
+if ($LASTEXITCODE -ne 0) { throw 'Inno Setup compilation failed' }

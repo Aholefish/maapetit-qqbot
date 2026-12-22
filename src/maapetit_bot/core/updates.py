@@ -13,7 +13,7 @@ from .. import __version__
 REPO = 'Aholefish/maapetit-qqbot'
 RELEASES = f'https://github.com/{REPO}/releases'
 API = f'https://api.github.com/repos/{REPO}/releases?per_page=100'
-VERSION = re.compile(r'v?([0-9]+)\.([0-9]+)\.([0-9]+)(?:-?(alpha|beta|rc)\.?([0-9]+))?', re.I)
+VERSION = re.compile(r'v?([0-9]+)\.([0-9]+)\.([0-9]+)(?:-?(alpha|beta|rc)\.?([0-9]+)?)?', re.I)
 
 
 def version_key(tag):
