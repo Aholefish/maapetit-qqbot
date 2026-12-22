@@ -25,6 +25,7 @@ port.txt
 
 # Build outputs
 build/
+build-*/
 dist/
 dist-*/
 release-artifacts/

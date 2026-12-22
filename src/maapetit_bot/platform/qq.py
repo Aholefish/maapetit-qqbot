@@ -345,12 +345,26 @@ class QQService:
                 await self._reply(message, '截图未确认送达，请稍后重试。上传耗时和失败原因已记录。', msg_seq=seq + 3)
             return
         parts = chunk_text(text)[0] if text else []
-        for part in parts:
+        async def send_text():
+            for index, part in enumerate(parts, seq + 1):
+                await self._reply(message, part, msg_seq=index)
+
+        if images and self._tokens and getattr(reply, 'intent', '') in (
+                'stats', 'fishing_daily', 'fishing_yesterday', 'fishing_round', 'fishing_last'):
+            started = time.monotonic()
+            _, ok = await asyncio.gather(send_text(), self._upload_and_send(
+                openid, images[0], msg_id=getattr(message, 'id', ''), msg_seq=seq + len(parts) + 1))
+            self.log.info('统计图准备 %.0f ms，收到指令至接口返回 %.0f ms，成功=%s',
+                          (started-received)*1000, (time.monotonic()-received)*1000, ok)
+            if not ok:
+                await self._reply(message, '统计图未确认送达，请稍后重试。', msg_seq=seq + len(parts) + 2)
+            images = images[1:]
             seq += 1
-            await self._reply(message, part, msg_seq=seq)
+        else:
+            await send_text()
         if images and self._tokens:
             await self._send_images(
-                openid, images, msg_id=getattr(message, "id", ""), start_seq=seq + 1
+                openid, images, msg_id=getattr(message, "id", ""), start_seq=seq + len(parts) + 1
             )
 
     async def _reply(self, message, text: str, msg_seq: int = 1) -> None:
@@ -498,8 +512,11 @@ class QQService:
         from ..render.screenshot import for_upload, DIRECT_LIMIT
         started = time.monotonic()
         try:
-            if len(jpeg) > DIRECT_LIMIT or radiant:
+            if radiant or len(jpeg) > DIRECT_LIMIT:
+                original_size = len(jpeg)
                 jpeg = await asyncio.to_thread(for_upload, jpeg, radiant=radiant)
+                if len(jpeg) < original_size:
+                    self.log.info('图片适配：原图 %d 字节，发送副本 %d 字节', original_size, len(jpeg))
         except (OSError, ValueError) as exc:
             self.log.warning('图片准备失败：%s', type(exc).__name__)
             return await retry_screen()

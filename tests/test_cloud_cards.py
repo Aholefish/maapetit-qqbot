@@ -20,6 +20,26 @@ def _round():
                       radiant_fish={'月亮鱼': 2, '赤魟': 1, '沙丁鱼': 3}, radiant=6)
 
 
+def test_quality_matches_species(monkeypatch):
+    from maapetit_bot.sources.stats import quality_counts
+    from maapetit_bot.render import cards
+    for catches, raw_gold, raw_purple, expected in [
+        (18829, 176, 3443, (167, 3412, 15045, 205)),
+        (342, 5, 62, (1, 61, 258, 22)),
+        (1859, 17, 330, (16, 330, 1462, 51)),
+    ]:
+        s = _round()
+        s.catches, s.casts, s.gold, s.purple = catches, catches + 10, raw_gold, raw_purple
+        s.fish = list(zip(('月亮鱼', '赤魟', '沙丁鱼'), expected[:3]))
+        s.radiant, s.radiant_fish = 1, {'沙丁鱼': 1}
+        assert quality_counts(s) == expected
+        assert f'金 {expected[0]} / 紫 {expected[1]}' in cards.round_text(s)
+        with patch.object(fishing_card, '_quality') as quality:
+            fishing_card.render_round(s)
+            assert quality.call_args.args[2] == expected
+        assert s.gold == raw_gold
+
+
 def test_blue_and_radiant(monkeypatch):
     rows = []
     original = charts.Card.text
@@ -111,6 +131,8 @@ def test_periodic_and_status(tmp_path, monkeypatch):
             plain = Image.open(BytesIO(engine._fishing_round().images[0]))
             for text, images in sender.messages:
                 assert len(images)==1 and text==engine._fishing_round().text
+                assert '本轮新增' not in text and '焕彩 6 条' in text and '月亮鱼 2' in text
+                assert '本轮新增' in engine._render_round(_round(), None).text
                 im = Image.open(BytesIO(images[0]))
                 assert im.height == plain.height+531+116+19
                 assert im.getpixel((540, im.height-230))[0] > 245

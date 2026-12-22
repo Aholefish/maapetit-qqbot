@@ -516,6 +516,7 @@ class LedgerSource:
         out: list[LedgerFish] = []
         if not isinstance(mapping, dict):
             return out
+        prices, _ = self.prices.load()
         for name, value in mapping.items():
             try:
                 if isinstance(value, dict):
@@ -530,6 +531,8 @@ class LedgerSource:
                 continue
             if rarity_map and not rarity:
                 rarity = rarity_map.get(str(name), "")
+            if not rarity and str(name) in prices:
+                rarity = QUALITY_RARITY.get(prices[str(name)][0], '')
             out.append(LedgerFish(name=str(name), count=count, rarity=rarity, radiant=radiant))
         return out
 

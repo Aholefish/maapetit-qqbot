@@ -141,6 +141,24 @@ def test_slow_upload_does_not_cancel_image():
     assert qq._reply.await_args.kwargs['msg_seq'] != qq._upload_and_send.await_args.kwargs['msg_seq']
 
 
+def test_stats_upload_overlaps_text():
+    qq = QQService.__new__(QQService)
+    qq._tokens, qq.log = object(), Mock()
+    qq.handle_text = AsyncMock(return_value=NS(intent='stats', images=[b'chart'], text='统计'))
+    async def run():
+        started = asyncio.Event()
+        async def text(message, part, msg_seq):
+            assert msg_seq == 1
+            await asyncio.wait_for(started.wait(), 1)
+        async def upload(openid, image, msg_id, msg_seq):
+            assert msg_seq == 2 and image == b'chart'
+            started.set()
+            return True
+        qq._reply, qq._upload_and_send = text, upload
+        await qq._dispatch('owner', '/统计', NS(id='m'))
+    asyncio.run(run())
+
+
 def test_screenshot_separate_text_and_picture():
     qq = QQService.__new__(QQService)
     qq._tokens, qq.log = object(), Mock()

@@ -112,15 +112,15 @@ class CommandEngine:
             elif routed.intent == "screenshot":
                 reply = await self._screenshot(routed)
             elif routed.intent == "stats":
-                reply = self._stats()
+                reply = await asyncio.to_thread(self._stats)
             elif routed.intent == "fishing_daily":
-                reply = self._fishing_daily()
+                reply = await asyncio.to_thread(self._fishing_daily)
             elif routed.intent == "fishing_yesterday":
-                reply = self._fishing_yesterday()
+                reply = await asyncio.to_thread(self._fishing_yesterday)
             elif routed.intent == "fishing_round":
                 reply = await self._manual_round()
             elif routed.intent == "fishing_last":
-                reply = self._fishing_last()
+                reply = await asyncio.to_thread(self._fishing_last)
             elif routed.intent == "tasks":
                 reply = self._tasks()
             elif routed.intent == "report":
@@ -319,14 +319,14 @@ class CommandEngine:
                     screenshot = shot.jpeg
             except Exception:
                 pass  # 抓图异常时仍发送完整统计卡
-        return self._render_round(stats, screenshot)
+        return await asyncio.to_thread(self._render_round, stats, screenshot)
 
     def _fishing_round(self, screenshot: bytes | None = None) -> Reply:
-        return self._render_round(self.state.round_stats(), screenshot)
+        return self._render_round(self.state.round_stats(), screenshot, periodic=True)
 
     @staticmethod
-    def _render_round(stats: RoundStats, screenshot: bytes | None) -> Reply:
-        text = cards.round_text(stats)
+    def _render_round(stats: RoundStats, screenshot: bytes | None, *, periodic=False) -> Reply:
+        text = cards.round_text(stats, periodic=periodic)
         images: list[bytes] = []
         # 只有钓鱼任务才发长图；做菜/常驻辅助等发文字，避免给出错误图片
         if getattr(stats, "category", "fishing") == "fishing" and stats.catches:

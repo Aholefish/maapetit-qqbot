@@ -10,7 +10,7 @@ from .. import util
 from ..core.state import Snapshot, TASK_STATE_LABELS
 from ..sources.events import Event, SessionRecord, action_label, parse_session_summary, task_category
 from ..sources.history import DayStats
-from ..sources.stats import FishingStats
+from ..sources.stats import FishingStats, quality_counts
 
 HELP_TEXT = """🤖 MaaPetit QQ 助手
 
@@ -109,8 +109,9 @@ def status_card(snap: Snapshot) -> str:
 
     if snap.stats and not snap.stats.issue and category == "fishing":
         lines.append("")
+        gold, purple, _, _ = quality_counts(snap.stats)
         lines.append(
-            f"累计 {snap.stats.catches} 条 · 金 {snap.stats.gold} / 紫 {snap.stats.purple}"
+            f"累计 {snap.stats.catches} 条 · 金 {gold} / 紫 {purple}"
             f" · 最佳 {snap.stats.best_per_hour:.1f} 条/时"
         )
     lines.append("宿主正常" + (" · QQ 已连接" if snap.qq_connected else ""))
@@ -139,6 +140,12 @@ def log_card(events: list[Event], requested: int, labels: dict[str, str] | None 
     return "\n".join(lines)
 
 
+def _quality_line(stats, *, show_radiant=False):
+    gold, purple, _, unknown = quality_counts(stats)
+    radiant = f' / 焕彩 {stats.radiant}' if show_radiant else ''
+    return f'金 {gold} / 紫 {purple}{radiant} / 未识别 {unknown}'
+
+
 def stats_card(stats: FishingStats | None, snap: Snapshot | None = None, profit=None) -> str:
     if stats and stats.issue:
         return f"累计统计 · {stats.issue}"
@@ -151,7 +158,7 @@ def stats_card(stats: FishingStats | None, snap: Snapshot | None = None, profit=
         lines.append(f"账号 {stats.account_label}")
     lines += [
         f"上鱼 {stats.catches} · 抛竿 {stats.casts} · 命中 {_pct(hit)}",
-        f"金 {stats.gold} / 紫 {stats.purple} / 焕彩 {stats.radiant} / 未识别 {stats.unidentified}",
+        _quality_line(stats, show_radiant=True),
         f"活跃 {stats.active_days} 天 · 累计 {hours:.1f} 小时 · 完成 {stats.completed_sessions}/{stats.sessions} 轮",
         f"最佳 {stats.best_per_hour:.1f} 条/时 · 平均 {stats.avg_per_hour:.1f} 条/时",
     ]
@@ -256,7 +263,7 @@ def daily_fishing_text(day, prev_day=None, title: str = "今日", profit=None) -
         "",
         f"上鱼 {day.catches} · 抛竿 {day.casts} · 命中 {_pct(day.hit_rate)} · 时速 {day.per_hour:.1f} 条/时",
         f"时长 {util.fmt_duration(day.minutes * 60)} · 场次 {len(day.sessions)} · 进食 {day.eats}",
-        f"品质 金 {day.gold} / 紫 {day.purple} / 未识别 {day.unidentified}",
+        '品质 ' + _quality_line(day),
     ]
     top = day.top_fish(5)
     if top:
@@ -286,7 +293,7 @@ def daily_fishing_text(day, prev_day=None, title: str = "今日", profit=None) -
     return "\n".join(lines)
 
 
-def round_text(round_stats) -> str:
+def round_text(round_stats, *, periodic=False) -> str:
     if getattr(round_stats, "issue", ""):
         if not getattr(round_stats, 'active', False):
             return '本轮 · ' + round_stats.issue
@@ -323,15 +330,16 @@ def round_text(round_stats) -> str:
         if not active:
             lines.append("这一轮已经结束")
         return "\n".join(lines)
+    gold, purple, _, _ = quality_counts(round_stats)
     if not active:
         # 刚结束的一轮：给最后一次成绩，而不是一句"没有任务在跑"
         lines = [
             f"🎣 上一轮 · {round_stats.label}",
             "",
             f"跑了 {util.fmt_duration(round_stats.elapsed_seconds)} · 上鱼 {round_stats.catches} · 抛竿 {round_stats.casts}",
-            f"命中 {_pct(round_stats.hit_rate)} · 时速 {round_stats.per_hour:.1f} 条/时 · 金 {round_stats.gold} / 紫 {round_stats.purple}",
+            f"命中 {_pct(round_stats.hit_rate)} · 时速 {round_stats.per_hour:.1f} 条/时 · 金 {gold} / 紫 {purple}",
         ]
-        if round_stats.fish:
+        if not periodic and round_stats.fish:
             top = "、".join(f"{name} {count}" for name, count in round_stats.fish[:5])
             lines.append(f"🐟 新增：{top}")
         radiant_line = _radiant_line(round_stats)
@@ -346,9 +354,9 @@ def round_text(round_stats) -> str:
         f"🎣 本轮 · {round_stats.label}",
         "",
         f"已跑 {util.fmt_duration(round_stats.elapsed_seconds)} · 上鱼 {round_stats.catches} · 抛竿 {round_stats.casts}",
-        f"命中 {_pct(round_stats.hit_rate)} · 时速 {round_stats.per_hour:.1f} 条/时 · 金 {round_stats.gold} / 紫 {round_stats.purple}",
+        f"命中 {_pct(round_stats.hit_rate)} · 时速 {round_stats.per_hour:.1f} 条/时 · 金 {gold} / 紫 {purple}",
     ]
-    if round_stats.fish:
+    if not periodic and round_stats.fish:
         top = "、".join(f"{name} {count}" for name, count in round_stats.fish[:5])
         lines.append(f"🐟 本轮新增：{top}")
     radiant_line = _radiant_line(round_stats)
@@ -437,7 +445,7 @@ def alert_radiant(name: str, cast: int | None = None) -> str:
     """钓到焕彩个体的单独通知（用户指定文案）。"""
     suffix = f"（第 {cast} 竿）" if cast else ""
     return (
-        f"🎉恭喜主人钓到了[焕彩]{name}鱼*1！小MP会继续努力哒！"
+        f"🎉恭喜主人钓到了[焕彩]{name}*1！小MP会继续努力哒！"
         f"主人清理背包时注意不要清掉焕彩哦~{suffix}"
     )
 

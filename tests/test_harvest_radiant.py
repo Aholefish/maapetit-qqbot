@@ -213,6 +213,20 @@ def test_radiant_upload_fallback(tmp_path, failure, enabled, expected):
     assert engine.history_records[0].status == ('发送成功' if confirmed else '文字已发送，附件未确认')
 
 
+def test_upload_budget_preserves_bytes():
+    from maapetit_bot.render.screenshot import DIRECT_LIMIT, for_upload
+    for size in (512 * 1024, 512 * 1024 + 1, DIRECT_LIMIT):
+        data = png().ljust(size, b'\x00')
+        assert for_upload(data) is data
+        assert len(base64.b64encode(data)) + 128 < 5_000_000
+        result = for_upload(data, radiant=True)
+        if size <= 512 * 1024:
+            assert result is data
+        else:
+            assert result.startswith(b'\xff\xd8') and len(result) < size
+    assert len(for_upload(data + b'x')) <= DIRECT_LIMIT
+
+
 def test_radiant_text_once():
     cfg = Config()
     cfg.whitelist = ['openid:a']

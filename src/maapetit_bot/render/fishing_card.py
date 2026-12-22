@@ -35,12 +35,13 @@ def _metrics(card, stats, speed, label='时速 · 条/时'):
                   ('命中率', _fmt_rate(hit)), (label, speed)])
 
 
-def _quality(card, stats, unknown, special):
+def _quality(card, stats, counts, special):
     total = stats.catches
     if not total:
         return
-    white = max(0, total - stats.gold - stats.purple - unknown)
-    counts = [stats.gold, stats.purple, white, unknown]
+    if sum(counts) != total:
+        _notes(card, ['账本鱼种数量与上鱼总数冲突，暂不计算品质占比。'])
+        return
     colors = ['#ecae44', '#9774d9', '#8ab4be', '#cedbdc']
     note = f'空竿 {max(0, stats.casts-total):,} 次'
     if not special:
@@ -93,7 +94,8 @@ def _harvest(card, stats, fish):
     groups = _split_fish(fish)
     listed = sum(n for key, items in groups.items() if key != 'radiant' for _, n, _ in items)
     missing = max(0, stats.catches - listed)
-    unknown = getattr(stats, 'unidentified', min(missing, max(0, stats.catches-stats.gold-stats.purple)))
+    from ..sources.stats import quality_counts
+    counts = quality_counts(stats, fish)
     radiant = groups['radiant']
     detailed = sum(n for _, n, _ in radiant)
     special = max(detailed, getattr(stats, 'radiant', 0) or 0)
@@ -116,12 +118,7 @@ def _harvest(card, stats, fish):
         note += '   ·   暂无焕彩'
     if missing:
         note = f'{note}   另有 {missing:,} 条未记录鱼种'.strip()
-    # 账本的品质汇总与按鱼种归类的数量有时不一致，保留来源并注明差异。
-    mismatch = any(sum(n for _, n, _ in groups[key]) != getattr(stats, key) for key in ('gold', 'purple'))
-    if mismatch or unknown:
-        _quality(card, stats, unknown, special)
-    if mismatch and sections:
-        _notes(card, ['账本品质汇总与鱼种明细有差异，下方按鱼种标注的品质分组。'])
+    _quality(card, stats, counts, special)
     y = card.panel(98+height if sections else 150, '渔获明细', note) + 90
     if not sections:
         card.text(68, y+13, '暂无鱼种明细' if stats.catches else '暂无渔获', 28, MUTED)
@@ -147,7 +144,7 @@ def _profit(card, profit):
         x = 76 + i*319
         value = profit.by_rarity.get(key, 0)
         share = f'{value/profit.total:.1%}' if profit.total else '—'
-        card.text(x, y+250, f'{name}  {profit.counts.get(key, 0):,} 条', 24, color, width=294)
+        card.text(x, y+250, f'{name}  计价 {profit.counts.get(key, 0):,} 条', 24, color, width=294)
         card.text(x, y+294, f'¥{value:,}   ·   {share}', 28, BLUE, True, width=294)
     weights = ' / '.join(f'{w:.0%}' for w in profit.weights)
     card.text(74, y+350, f'计价 {profit.priced:,} 条  ·  未收录 {profit.unpriced:,} 条  ·  一至三星权重 {weights}  ·  分项独立取整', 23, MUTED, width=939)

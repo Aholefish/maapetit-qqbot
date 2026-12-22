@@ -16,6 +16,24 @@ RARITY_WEIGHT = {"radiant": 0, "gold": 1, "purple": 2, "": 3, "normal": 3}
 REGION_NAMES = {"CN": "国服", "JP": "日服", "KR": "韩服", "TW": "台服", "GLOBAL": "国际服", "SEA": "东南亚服"}
 
 
+def quality_counts(stats, fish_meta=None):
+    """按可核对的鱼种计数；焕彩不重复计入，差额不推算为白品质。"""
+    fish = getattr(stats, 'fish', None)
+    if not fish:
+        unknown = getattr(stats, 'unidentified', 0)
+        return stats.gold, stats.purple, max(0, stats.catches - stats.gold - stats.purple - unknown), unknown
+    meta = fish_meta or getattr(stats, 'fish_meta', {})
+    counts = {'gold': 0, 'purple': 0, '': 0}
+    if isinstance(fish, dict):
+        rows = ((v.get('rarity'), v.get('count')) for v in fish.values())
+    else:
+        rows = ((meta.get(f[0], {}).get('rarity'), f[1]) if isinstance(f, tuple)
+                else (f.rarity, f.count) for f in fish)
+    for rarity, count in rows:
+        counts[rarity if rarity in ('gold', 'purple') else ''] += int(count or 0)
+    return counts['gold'], counts['purple'], counts[''], max(0, stats.catches - sum(counts.values()))
+
+
 @dataclass
 class FishStat:
     name: str

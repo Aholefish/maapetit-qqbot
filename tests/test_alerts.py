@@ -231,7 +231,9 @@ def test_radiant_catch_notification(temp_home):
     )
     asyncio.run(engine.handle_new_events([event]))
     assert len(sent) == 1
-    assert "恭喜主人钓到了[焕彩]赤魟鱼*1" in sent[0]
+    assert "恭喜主人钓到了[焕彩]赤魟*1" in sent[0]
+    from maapetit_bot.render.cards import alert_radiant
+    assert '[焕彩]食蚊鱼*1' in alert_radiant('食蚊鱼', 667)
     assert "清理背包时注意不要清掉焕彩" in sent[0]
 
 
