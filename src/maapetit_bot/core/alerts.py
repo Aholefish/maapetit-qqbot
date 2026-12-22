@@ -138,6 +138,9 @@ class AlertEngine:
         self._generation = 0
         self._last_run = None
         self._stop_lock = asyncio.Lock()
+        # 启动通知和周期通知可能在不同协程中同时触发；串行化整段图文生成与投递，
+        # 避免两次调用在第一次完成前都通过状态去重检查。
+        self._status_send_lock = asyncio.Lock()
 
     async def _check_failed_history(self):
         # Read only results written during this monitor's lifetime. Overlap for delayed writes.
@@ -180,6 +183,22 @@ class AlertEngine:
                     await self._send(f'上轮{label}异常结束 · {at:%m-%d %H:%M:%S}\n原因：{reason}\n发「日志」看详情',
                                      None, kind='run_failed', key=key, critical=True)
 
+    def seed_existing_session(self) -> None:
+        """把机器人启动前已存在的会话设为已处理，避免重复启动通知。"""
+        current = self.events.current
+        if current is None:
+            return
+        self._start_event = Event(
+            at=current.started_at,
+            pid=current.pid,
+            action=current.action,
+            message=current.last_message or "由宿主运行态恢复当前任务",
+            kind="session_start",
+        )
+        self._session_seen = _session_key(current.action, current.started_at)
+        self._periodic_key = self._session_seen
+        self._last_periodic = time.monotonic()
+
     async def cancel_checks(self):
         pending = list(self._stop_checks.values())
         for task in pending:
@@ -220,15 +239,23 @@ class AlertEngine:
             if event.kind == 'session_end' and event.severity != 'critical' and previous and previous.action == event.action:
                 self._start_event = None
                 self._session_seen = ""
+                # 当前结束事件不能作为后续新一轮启动的去重基准。
+                previous = None
             if event.kind == "session_start":
                 self._generation += 1
                 from .state import task_category
                 if task_category(event.action) != 'fishing':
                     continue
                 key = _session_key(event.action, event.at)
-                if previous and previous.pid == event.pid and key == self._session_seen and 0 <= (event.at - previous.at).total_seconds() <= 30:
+                # 同一轮启动在宿主日志中可能出现不同 pid，或时间戳相差几秒。
+                # 只要动作相同、上一条启动仍在 30 秒窗口内，就视为同一轮，
+                # 不再要求 pid 和完整 ISO 时间戳完全一致。
+                repeat_seconds = ((event.at - previous.at).total_seconds()
+                                  if previous and previous.action == event.action else None)
+                if (previous and previous.action == event.action
+                        and repeat_seconds is not None and abs(repeat_seconds) <= 30):
                     if cfg.alerts.periodic_on_start:
-                        self._suppress("status_start", label, "去重")
+                        self._suppress("status_start", label, "同一轮启动去重")
                     continue
                 self._start_event = event
                 self._session_seen = key
@@ -487,7 +514,19 @@ class AlertEngine:
         self.history_records.append(AlertRecord(util.now_local(), kind, text, status=reason))
 
     async def _send_status(self, kind: str, session_key: str, dedupe_key: str = '') -> bool:
+        # 把状态文字和截图视为一个不可分割的投递单元；并发调用时第二次
+        # 必须等待第一次完成后再由 _send 的状态记录判定为重复。
+        async with self._status_send_lock:
+            return await self._send_status_locked(kind, session_key, dedupe_key)
+
+    async def _send_status_locked(self, kind: str, session_key: str, dedupe_key: str = '') -> bool:
         cfg = self.config()
+        key = dedupe_key or f'{kind}:{session_key}'
+        # _send() 会在投递完成后写入 _dedupe；在截图前再次检查，避免
+        # 并发等待者已经知道上一条成功后仍重复抓取一张截图。
+        if key in self._dedupe:
+            self._suppress(kind, '', '去重')
+            return False
         snap = self.state.snapshot()
         if not self.enabled:
             return False

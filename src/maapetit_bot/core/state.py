@@ -203,6 +203,27 @@ class LiveState:
             current = self.events.current
             runtime = read_runtime(self.hub, host_procs[0], now) if len(host_procs) == 1 else Runtime()
             born = (getattr(host_procs[0], 'started_at', None) or 0) if len(host_procs) == 1 else 0
+            # D1 events are process-local and may not contain the task that was
+            # already running when the bot restarted. Recover only from one
+            # matching running ledger session and a confirmed live host run.
+            ledger = getattr(self.history, "ledger", None)
+            if (current is None and len(host_procs) == 1 and runtime.phase == 'running'
+                    and ledger is not None):
+                doc = ledger.doc()
+                running = ledger.running_rounds(doc) if doc is not None else []
+                eligible = [s for s in running if s.started_at and
+                            s.started_at.timestamp() >= born - 5 and
+                            (not runtime.start or abs(s.started_at.timestamp() - runtime.start) <= 300)]
+                if len(eligible) == 1:
+                    session = eligible[0]
+                    restored = self.events.current
+                    if restored is None:
+                        restored = SessionState(
+                            pid=0, action=session.action, started_at=session.started_at,
+                            last_event_at=now, last_message="从宿主运行态与账本恢复当前任务",
+                        )
+                        self.events.current = restored
+                    current = restored
             if (current and runtime.phase == 'idle' and current.started_at.timestamp() > runtime.finish
                     and current.started_at.timestamp() >= born):
                 # Agent started a new task before the desktop log caught up.

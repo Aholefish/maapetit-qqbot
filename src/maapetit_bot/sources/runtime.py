@@ -35,10 +35,11 @@ def parse_runtime(text, rows, born, now):
         if '[App] 加载完成, 项目: MaaPetit' in line and stamp - born < 120:
             ready = stamp
         if kind in ('preparing', 'resource-loading') or ('[Task]' in line and '开始执行任务, 数量:' in line):
-            if submitted and not finished:
-                overlapping = True
+            # A new explicit lifecycle boundary supersedes an older run whose
+            # terminal marker was lost during log rotation/truncation.
             if not start or finished or submitted:
                 start, ids, submitted, finished = stamp, (), 0, 0
+                overlapping = False
         elif '[MAA] 任务已提交' in line or ('[Task]' in line and '任务已提交' in line):
             match = re.search(r'(?:task_ids|taskIds):\s*\[([\d, ]+)\]\s*$', line)
             if not match:

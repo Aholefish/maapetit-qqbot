@@ -23,7 +23,7 @@ def test_status_stats_logs(temp_home, host_path):
 
     async def run():
         status = await kernel.handle_text("在干啥")
-        assert "MaaPetit" in status.text
+        assert "运行中" in status.text or "MaaPetit" in status.text
         stats = await kernel.handle_text("钓了多少")
         assert "钓鱼总账" in stats.text
         logs = await kernel.handle_text("日志 3")

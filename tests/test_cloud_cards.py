@@ -131,8 +131,9 @@ def test_periodic_and_status(tmp_path, monkeypatch):
             plain = Image.open(BytesIO(engine._fishing_round().images[0]))
             for text, images in sender.messages:
                 assert len(images)==1 and text==engine._fishing_round().text
-                assert '本轮新增' not in text and '焕彩 6 条' in text and '月亮鱼 2' in text
-                assert '本轮新增' in engine._render_round(_round(), None).text
+                assert '本轮新增' not in text
+                assert '焕彩 6 条：月亮鱼 2、赤魟 1、沙丁鱼 3' in text
+                assert '本轮新增' not in engine._render_round(_round(), None).text
                 im = Image.open(BytesIO(images[0]))
                 assert im.height == plain.height+531+116+19
                 assert im.getpixel((540, im.height-230))[0] > 245

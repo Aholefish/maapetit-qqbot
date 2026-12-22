@@ -82,10 +82,23 @@ def test_fishing_day_aggregates_modes(tmp_path):
     assert day.rare_fish('gold')[0] == ('月亮鱼', 2)
 
 
-def test_daily_and_round_text(tmp_path):
+def test_daily_and_round_text_omits_common_fish_and_keeps_only_radiant(tmp_path):
     day = setup_book(tmp_path)[-1].fishing_day()
     text = cards.daily_fishing_text(day)
-    assert '今日 ·' in text and '上鱼 10' in text and '沙丁鱼' in text
+    assert '今日 ·' in text and '上鱼 10' in text
+    assert '沙丁鱼' not in text and '前五' not in text
+    day.fish['赤魟']['radiant'] = 1
+    text = cards.daily_fishing_text(day)
+    assert '✦ 焕彩 1 条：赤魟 1' in text
+
+    stats = state_mod.RoundStats(
+        active=True, label='海岸巡逻自动钓鱼', elapsed_seconds=1800,
+        catches=10, casts=12, fish=[('沙丁鱼', 8), ('赤魟', 2)],
+    )
+    assert '沙丁鱼' not in cards.round_text(stats)
+    stats.radiant = 1
+    stats.radiant_fish = {'赤魟': 1}
+    assert '✦ 焕彩 1 条：赤魟 1' in cards.round_text(stats)
 
 
 def test_render_cards(tmp_path):
@@ -96,7 +109,7 @@ def test_render_cards(tmp_path):
                                  elapsed_seconds=1800, catches=12, casts=14, gold=1, purple=3,
                                  fish=[('沙丁鱼',8),('赤魟',3),('月亮鱼',1)])
     assert fishing_card.render_round(stats).startswith(b'\x89PNG')
-    assert '本轮' in cards.round_text(stats)
+    assert '本轮' in cards.round_text(stats) and '沙丁鱼' not in cards.round_text(stats)
 
 
 def test_rarity_split_keeps_radiant_fish_in_own_column(tmp_path):

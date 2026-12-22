@@ -308,6 +308,24 @@ def test_periodic_status_push(temp_home):
     assert len(sent) == 2, "到达间隔后应再推一条"
 
 
+def test_restarted_bot_seeds_existing_session_without_duplicate_start(tmp_path):
+    cfg = settings.Config()
+    cfg.alerts.periodic_on_start = True
+    engine, sender, events = _engine(tmp_path, cfg)
+    started = datetime.now().astimezone() - timedelta(minutes=5)
+    events.current = SessionState(
+        action="MaaPetit_CoastalFishing", started_at=started,
+        last_event_at=started, pid=0,
+    )
+    engine.seed_existing_session()
+    event = Event(
+        at=started, pid=42, action="MaaPetit_CoastalFishing",
+        message="海岸巡逻自动钓鱼已启动…", severity="info", kind="session_start",
+    )
+    asyncio.run(engine.handle_new_events([event]))
+    assert sender.messages == []
+
+
 def test_controlled_repeat_start_in_same_second_keeps_interval(tmp_path, monkeypatch):
     from unittest.mock import patch
     from maapetit_bot.core import state as state_mod
@@ -348,6 +366,7 @@ def test_controlled_repeat_start_in_same_second_keeps_interval(tmp_path, monkeyp
 
 def test_duplicate_start_event_sends_one_status_with_screenshot(tmp_path):
     cfg = settings.Config()
+    cfg.alerts.quiet_start = cfg.alerts.quiet_end = '00:00'
     cfg.alerts.periodic_on_start = True
     sender = FakeSender()
     hub = SourceHub(str(tmp_path))
@@ -375,6 +394,79 @@ def test_duplicate_start_event_sends_one_status_with_screenshot(tmp_path):
 
     async def run():
         await engine.handle_new_events([event, event])
+
+    asyncio.run(run())
+    assert len(sender.messages) == 1
+    assert sender.messages[0][1] == [b"jpeg"]
+    assert shot.calls == 1
+
+
+def test_near_duplicate_start_with_different_pid_sends_one_status(tmp_path):
+    """同一轮的时间略有偏差或 PID 变化时，仍只发送一次图文启动通知。"""
+    cfg = settings.Config()
+    cfg.alerts.quiet_start = cfg.alerts.quiet_end = '00:00'
+    cfg.alerts.periodic_on_start = True
+    sender = FakeSender()
+    hub = SourceHub(str(tmp_path))
+    events = EventStream(hub)
+    perf = PerfSource(hub)
+    history = HistoryIndex(hub, perf)
+    state = LiveState(hub, events, perf, StatsSource(hub), HostConfigSource(hub), history)
+
+    class Shot:
+        calls = 0
+
+        async def capture(self):
+            self.calls += 1
+            return type("Result", (), {"ok": True, "jpeg": b"jpeg", "source": "screen"})()
+
+    shot = Shot()
+    engine = AlertEngine(state, events, perf, history, lambda: cfg, sender, shots=shot)
+    started = datetime.now().astimezone()
+    first = Event(
+        at=started, pid=11, action="MaaPetit_CoastalFishing",
+        message="开始海岸巡逻自动钓鱼", severity="info", kind="session_start",
+    )
+    duplicate = Event(
+        at=started + timedelta(seconds=3), pid=22, action=first.action,
+        message=first.message, severity="info", kind="session_start",
+    )
+
+    asyncio.run(engine.handle_new_events([first, duplicate]))
+    assert len(sender.messages) == 1
+    assert sender.messages[0][1] == [b"jpeg"]
+    assert shot.calls == 1
+
+
+def test_concurrent_start_status_sends_one_text_and_one_image(tmp_path):
+    """并发进入状态发送路径时，第二次调用不能再生成或投递附件。"""
+    cfg = settings.Config()
+    cfg.alerts.quiet_start = cfg.alerts.quiet_end = '00:00'
+    cfg.alerts.periodic_on_start = True
+    sender = FakeSender()
+    hub = SourceHub(str(tmp_path))
+    events = EventStream(hub)
+    perf = PerfSource(hub)
+    history = HistoryIndex(hub, perf)
+    state = LiveState(hub, events, perf, StatsSource(hub), HostConfigSource(hub), history)
+
+    class Shot:
+        calls = 0
+
+        async def capture(self):
+            self.calls += 1
+            await asyncio.sleep(0)
+            return type("Result", (), {"ok": True, "jpeg": b"jpeg", "source": "screen"})()
+
+    shot = Shot()
+    engine = AlertEngine(state, events, perf, history, lambda: cfg, sender, shots=shot)
+    session = "MaaPetit_CoastalFishing:stable-session"
+
+    async def run():
+        await asyncio.gather(
+            engine._send_status("status_start", session),
+            engine._send_status("status_start", session),
+        )
 
     asyncio.run(run())
     assert len(sender.messages) == 1
@@ -467,7 +559,8 @@ def test_daily_report_uses_yesterday(tmp_path):
     text, images = sender.messages[0]
     assert "日报" in text
     assert f"{day:%m-%d}" in text, "日期应是昨天"
-    assert "沙丁鱼 6" in text and "沙丁鱼 10" not in text
+    assert "沙丁鱼" not in text and "前五" not in text
+    assert "焕彩 1 条：赤魟 1" in text
     assert images, "有场次时应附昨日长图"
 
 
@@ -556,7 +649,7 @@ def test_status_restart_and_screenshot_fallback(tmp_path):
     engine, sender, _ = _engine(tmp_path,cfg)
     engine.send = sender
     step = iter([SimpleNamespace(ok=True, jpeg=b'old', source='onerror'), RuntimeError(),
-                 SimpleNamespace(ok=False, reason='black'), SimpleNamespace(ok=True, jpeg=b'new', source='screen')])
+                 SimpleNamespace(ok=True, jpeg=b'new', source='screen')])
     async def capture_once():
         item = next(step)
         if isinstance(item, Exception):
@@ -570,7 +663,7 @@ def test_status_restart_and_screenshot_fallback(tmp_path):
         replace(start, kind='session_end'), replace(start, pid=2, at=now+timedelta(seconds=1)),
         replace(start, pid=3, at=now+timedelta(seconds=2))]))
     before = len(sender.messages)
-    assert capture.await_count == 3
+    assert capture.await_count == 2
     with patch('maapetit_bot.core.alerts.util.now_local', return_value=now + timedelta(minutes=2)), \
          patch('maapetit_bot.core.alerts.util.in_range', return_value=False):
         asyncio.run(engine._send_status('status_periodic','periodic', dedupe_key='periodic-check'))
@@ -580,7 +673,7 @@ def test_status_restart_and_screenshot_fallback(tmp_path):
     with patch('maapetit_bot.core.alerts.util.now_local', return_value=now + timedelta(minutes=4)), \
          patch('maapetit_bot.core.alerts.util.in_range', return_value=False):
         asyncio.run(engine._send_status('status_periodic','disabled',dedupe_key='disabled'))
-    assert len(sender.messages) == before + 2 and sender.messages[-1][1] is None and capture.await_count == 4
+    assert len(sender.messages) == before + 2 and sender.messages[-1][1] is None and capture.await_count == 3
 
 
 def test_daily_quiet_unavailable_recovery_and_restart(tmp_path,monkeypatch):

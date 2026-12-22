@@ -477,7 +477,13 @@ class EventStream:
             return
         if self.current is None:
             return
-        if event.action != self.current.action or event.pid != self.current.pid:
+        if event.action != self.current.action:
+            return
+        if self.current.pid == 0:
+            # A ledger-recovered session has no D1 PID until the first live
+            # event arrives. Bind it once, then keep normal PID isolation.
+            self.current.pid = event.pid
+        elif event.pid != self.current.pid:
             return
         self.current.last_event_at = event.at
         self.current.last_message = event.message

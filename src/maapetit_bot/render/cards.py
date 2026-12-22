@@ -165,12 +165,6 @@ def stats_card(stats: FishingStats | None, snap: Snapshot | None = None, profit=
     profit_line = _profit_line(profit)
     if profit_line:
         lines.append(profit_line)
-    top = sorted(stats.fish, key=lambda f: -f.count)[:5]
-    if top:
-        lines.append("🐟 收获前五：" + "、".join(f"{f.name} {f.count}" for f in top))
-    gold = sorted([f for f in stats.fish if f.rarity == "gold"], key=lambda f: -f.count)[:3]
-    if gold:
-        lines.append("💎 金品质：" + "、".join(f"{f.name} {f.count}" for f in gold))
     radiant = [f for f in stats.fish if f.radiant > 0]
     if radiant:
         lines.append("✦ 焕彩：" + "、".join(f"{f.name} {f.radiant}" for f in radiant))
@@ -265,9 +259,6 @@ def daily_fishing_text(day, prev_day=None, title: str = "今日", profit=None) -
         f"时长 {util.fmt_duration(day.minutes * 60)} · 场次 {len(day.sessions)} · 进食 {day.eats}",
         '品质 ' + _quality_line(day),
     ]
-    top = day.top_fish(5)
-    if top:
-        lines.append("🐟 前五：" + "、".join(f"{name} {count}" for name, count, _ in top))
     gold_types = len(day.rare_fish("gold", 99))
     purple_types = len(day.rare_fish("purple", 99))
     if gold_types or purple_types:
@@ -339,9 +330,6 @@ def round_text(round_stats, *, periodic=False) -> str:
             f"跑了 {util.fmt_duration(round_stats.elapsed_seconds)} · 上鱼 {round_stats.catches} · 抛竿 {round_stats.casts}",
             f"命中 {_pct(round_stats.hit_rate)} · 时速 {round_stats.per_hour:.1f} 条/时 · 金 {gold} / 紫 {purple}",
         ]
-        if not periodic and round_stats.fish:
-            top = "、".join(f"{name} {count}" for name, count in round_stats.fish[:5])
-            lines.append(f"🐟 新增：{top}")
         radiant_line = _radiant_line(round_stats)
         if radiant_line:
             lines.append(radiant_line)
@@ -356,9 +344,6 @@ def round_text(round_stats, *, periodic=False) -> str:
         f"已跑 {util.fmt_duration(round_stats.elapsed_seconds)} · 上鱼 {round_stats.catches} · 抛竿 {round_stats.casts}",
         f"命中 {_pct(round_stats.hit_rate)} · 时速 {round_stats.per_hour:.1f} 条/时 · 金 {gold} / 紫 {purple}",
     ]
-    if not periodic and round_stats.fish:
-        top = "、".join(f"{name} {count}" for name, count in round_stats.fish[:5])
-        lines.append(f"🐟 本轮新增：{top}")
     radiant_line = _radiant_line(round_stats)
     if radiant_line:
         lines.append(radiant_line)

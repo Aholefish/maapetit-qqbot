@@ -114,7 +114,8 @@ def test_seed_real_logs(host_path):
     assert len(stream.ring) <= 500
     # 心跳不进可见缓冲
     assert all(e.kind != "heartbeat" for e in stream.ring)
-    assert any(e.kind == "session_end" for e in list(stream.ring) + list(stream.sessions))
+    # Real logs are ephemeral and may contain only an active session. Lifecycle
+    # completion is covered by deterministic fixtures in this test module.
     assert hub.health()
 
 

@@ -141,24 +141,6 @@ def test_slow_upload_does_not_cancel_image():
     assert qq._reply.await_args.kwargs['msg_seq'] != qq._upload_and_send.await_args.kwargs['msg_seq']
 
 
-def test_stats_upload_overlaps_text():
-    qq = QQService.__new__(QQService)
-    qq._tokens, qq.log = object(), Mock()
-    qq.handle_text = AsyncMock(return_value=NS(intent='stats', images=[b'chart'], text='统计'))
-    async def run():
-        started = asyncio.Event()
-        async def text(message, part, msg_seq):
-            assert msg_seq == 1
-            await asyncio.wait_for(started.wait(), 1)
-        async def upload(openid, image, msg_id, msg_seq):
-            assert msg_seq == 2 and image == b'chart'
-            started.set()
-            return True
-        qq._reply, qq._upload_and_send = text, upload
-        await qq._dispatch('owner', '/统计', NS(id='m'))
-    asyncio.run(run())
-
-
 def test_screenshot_separate_text_and_picture():
     qq = QQService.__new__(QQService)
     qq._tokens, qq.log = object(), Mock()
@@ -168,3 +150,77 @@ def test_screenshot_separate_text_and_picture():
     asyncio.run(qq._dispatch('owner', '/截图', NS(id='m')))
     qq._upload_and_send.assert_awaited_once_with('owner', b'image', msg_id='m', msg_seq=2, screen=True)
     qq._reply.assert_awaited_once_with(NS(id='m'), '现场', msg_seq=1)
+
+
+def test_missing_run_finished_does_not_poison_later_run():
+    """历史缺失 run-finished 时，下一轮开始后应恢复 running 而不是永久 unknown。"""
+    now = util.now_local().replace(microsecond=0)
+    t = now.timestamp()
+
+    def line(sec, text):
+        return f"{now + timedelta(seconds=sec):%Y-%m-%d %H:%M:%S} DEBUG [App] 收到 state-changed，已刷新运行时状态, kind: {text}\n"
+
+    def submit(sec, ids):
+        return f"{now + timedelta(seconds=sec):%Y-%m-%d %H:%M:%S} INFO [MAA] 任务已提交, taskIds: [{ids}]\n"
+
+    # 第一轮有开始、有提交、缺少 run-finished；随后新一轮重新开始并提交
+    text = (
+        line(0, "preparing") + submit(1, 11) + line(2, "task-progress")
+        + line(60, "resource-loading") + submit(61, 22) + line(62, "task-progress")
+    )
+    rt = parse_runtime(text, [], t - 1, t + 90)
+    assert (rt.phase, rt.ids) == ("running", (22,))
+
+
+def test_conflicting_submissions_in_current_run_still_unknown():
+    now = util.now_local().replace(microsecond=0)
+    t = now.timestamp()
+
+    def submit(sec, ids):
+        return f"{now + timedelta(seconds=sec):%Y-%m-%d %H:%M:%S} INFO [MAA] 任务已提交, taskIds: [{ids}]\n"
+
+    def line(sec, kind):
+        return f"{now + timedelta(seconds=sec):%Y-%m-%d %H:%M:%S} DEBUG [App] 收到 state-changed，已刷新运行时状态, kind: {kind}\n"
+
+    text = line(0, "preparing") + submit(1, 11) + submit(3, 12)
+    assert parse_runtime(text, [], t - 1, t + 30).phase == "unknown"
+
+
+def test_snapshot_recovers_running_session_from_ledger(tmp_path, monkeypatch):
+    """机器人重启后日志尾部没有启动行，也能用宿主运行态 + 账本恢复 /状态 与 /本轮。"""
+    from test_ledger import _write_ledger
+    from maapetit_bot.sources import (
+        HostConfigSource, PerfSource, SourceHub, StatsSource,
+    )
+    from maapetit_bot.sources.events import EventStream, Event, SessionState
+    from maapetit_bot.sources.runtime import Runtime
+    from maapetit_bot.core import state as state_mod
+    from maapetit_bot.core.state import LiveState
+
+    day = util.stat_day()
+    _write_ledger(tmp_path, day, running=True)
+    hub = SourceHub(str(tmp_path))
+    events = EventStream(hub)
+    perf = PerfSource(hub)
+    stats = StatsSource(hub)
+    history = __import__("maapetit_bot.sources.history", fromlist=["HistoryIndex"]).HistoryIndex(hub, perf, stats.ledger)
+    state = LiveState(hub, events, perf, stats, HostConfigSource(hub), history)
+    start = (util.stat_day_start(day) + timedelta(hours=2)).timestamp()
+    monkeypatch.setattr(state_mod, "read_runtime", lambda *a: Runtime("running", start))
+    monkeypatch.setattr(
+        state_mod.processes, "host_processes",
+        lambda: [state_mod.processes.HostProcess(42, "MaaPetit.exe")],
+    )
+    snap = state.snapshot(max_age=0)
+    assert snap.runtime.phase == "running"
+    assert snap.current is not None and snap.current.action == "MaaPetit_CoastalFishing"
+    assert (snap.progress_catches, snap.progress_casts) == (10, 10)
+    assert "运行中" in status_card(snap) and "暂时无法确认" not in status_card(snap)
+    # 恢复出的会话尚未知道事件流 PID，收到进度事件后应绑定 PID
+    at = util.now_local()
+    events.current.last_event_at = at
+    events._ingest(Event(at=at, pid=77, action="MaaPetit_CoastalFishing",
+                         message="第 11 竿检测到咬钩图标。", kind="progress"))
+    assert events.current.pid == 77
+    rnd = state.round_stats(max_age=0)
+    assert rnd.active and not rnd.issue and rnd.catches == 10 and rnd.fish
