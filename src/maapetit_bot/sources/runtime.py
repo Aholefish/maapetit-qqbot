@@ -22,7 +22,7 @@ def parse_runtime(text, rows, born, now):
     start = submitted = finished = ready = 0
     ids = ()
     paused = False
-    overlapping = False
+    overlapping = stopping = False
     for line in text.splitlines():
         if not any(tag in line for tag in ('[App]', '[Task]', '[MAA]')):
             continue
@@ -41,8 +41,7 @@ def parse_runtime(text, rows, born, now):
             # terminal marker was lost during log rotation/truncation.
             if not start or finished or submitted:
                 start, ids, submitted, finished = stamp, (), 0, 0
-                paused = False
-                overlapping = False
+                paused = stopping = overlapping = False
         elif '[MAA] 任务已提交' in line or ('[Task]' in line and '任务已提交' in line):
             match = re.search(r'(?:task_ids|taskIds):\s*\[([\d, ]+)\]\s*$', line)
             if not match:
@@ -57,7 +56,9 @@ def parse_runtime(text, rows, born, now):
             if finished or not start:
                 start, ids, finished = stamp, (), 0
             submitted = stamp
-            if kind == 'paused':
+            if kind == 'stopping':
+                stopping, paused = True, False
+            elif kind == 'paused':
                 paused = True
             elif kind in ('task-progress', 'running'):
                 paused = False
@@ -67,9 +68,12 @@ def parse_runtime(text, rows, born, now):
                 ready, finished, start, ids, submitted = 0, 0, 0, (), 0
         elif kind == 'run-finished':
             finished = stamp
+            stopping = paused = False
     if overlapping:
         return Runtime()
     if start and not finished:
+        if stopping:
+            return Runtime('stopping', start, ids=ids)
         return Runtime('running' if submitted else 'preparing', start, ids=ids, paused=paused)
     if finished:
         if any((r.get('startedAt') or 0) / 1000 > finished + 1 for r in rows):

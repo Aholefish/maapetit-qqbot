@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>初始化 · MaaPetit QQ 助手</title><link rel="icon" href="/avatar.png"><style>__CSS__</style></head>
+<body><div class="wrap" style="max-width:760px">
+<header><h1>初始化向导</h1><span class="sub">三步完成，之后全自动</span></header>
+<div id="step-1" class="card section">
+  <h2>① MaaPetit 安装路径</h2>
+  <p class="hint">自动探测结果如不对，请手动填写 MaaPetit.exe 所在目录。</p>
+  <div class="row"><input id="host-path" style="flex:1" placeholder="E:\buff\maapetit"><button class="act ghost" onclick="detect()">自动探测</button></div>
+  <p class="hint" id="host-hint" style="margin-top:8px"></p>
+</div>
+<div class="card section">
+  <h2>② QQ 机器人凭据</h2>
+  <p class="hint">在 QQ 开放平台机器人资料页获取。AppSecret 会用 Windows DPAPI 加密后存本地，控制台只显示后四位。</p>
+  <label class="field">AppID<input id="appid" placeholder="102xxxxxx"></label>
+  <label class="field">AppSecret<input id="secret" type="password" placeholder="仅本地加密保存"></label>
+  <label class="field">Bot Token（可选）<input id="token" placeholder="如平台要求"></label>
+</div>
+<div class="card section">
+  <h2>③ 白名单</h2>
+  <p class="hint">QQ 私聊只下发 user_openid。可先留空完成初始化，收到第一条私聊后在控制台「设置」里一键加入白名单。</p>
+  <label class="field">openid 或 QQ 号（每行一个）<textarea id="whitelist" placeholder="openid:xxxxx"></textarea></label>
+</div>
+<div class="row section">
+  <button class="act" onclick="save()">保存并自检</button>
+  <span class="hint" id="msg"></span>
+</div>
+<div id="check" class="card section" style="display:none"><h2>自检结果</h2><div id="check-body"></div></div>
+<div class="section"><a href="/">← 返回控制台</a></div>
+</div>
+<script>__SCRIPT__</script></body></html>

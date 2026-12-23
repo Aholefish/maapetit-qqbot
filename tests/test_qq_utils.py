@@ -1,6 +1,9 @@
 """QQ 文本分片与告警去重逻辑。"""
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+
+
+FIXED_NOW = datetime(2026, 12, 20, 12, 0, tzinfo=timezone(timedelta(hours=8)))
 
 from maapetit_bot.platform.qq import MAX_CHUNK, chunk_text
 from maapetit_bot import util
@@ -32,14 +35,14 @@ def test_empty_text():
 
 
 def test_quiet_hours_cross_midnight():
-    start = util.parse_hhmm("23:00", datetime.now().time())
-    end = util.parse_hhmm("07:00", datetime.now().time())
-    assert util.in_range(datetime.now().replace(hour=23), start, end)
-    assert util.in_range(datetime.now().replace(hour=3), start, end)
-    assert not util.in_range(datetime.now().replace(hour=9), start, end)
-    plain_start = util.parse_hhmm("01:00", datetime.now().time())
-    plain_end = util.parse_hhmm("07:00", datetime.now().time())
-    assert util.in_range(datetime.now().replace(hour=3), plain_start, plain_end)
+    start = util.parse_hhmm("23:00", FIXED_NOW.time())
+    end = util.parse_hhmm("07:00", FIXED_NOW.time())
+    assert util.in_range(FIXED_NOW.replace(hour=23), start, end)
+    assert util.in_range(FIXED_NOW.replace(hour=3), start, end)
+    assert not util.in_range(FIXED_NOW.replace(hour=9), start, end)
+    plain_start = util.parse_hhmm("01:00", FIXED_NOW.time())
+    plain_end = util.parse_hhmm("07:00", FIXED_NOW.time())
+    assert util.in_range(FIXED_NOW.replace(hour=3), plain_start, plain_end)
 
 
 def test_fmt_duration():

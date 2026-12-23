@@ -60,11 +60,12 @@ def test_task_category_splits_fishing_and_cooking():
     assert task_category("MaaPetit_CloseGame") == "system"
 
 
-def test_classify_host_task_lifecycle_messages():
-    assert classify('MaaPetit_CoastalFishing', '开始执行任务, 数量: 1') == ('info', 'session_start')
-    assert classify('MaaPetit_CoastalFishing', '任务已提交, taskIds: [42]') == ('info', 'session_start')
-    assert classify('MaaPetit_CoastalFishing', '自动流已暂停') == ('info', 'session_paused')
-    assert classify('MaaPetit_CoastalFishing', '自动流已恢复') == ('info', 'session_resumed')
+def test_classify_only_host_action_template_as_task_start():
+    assert classify('MaaPetit_CoastalFishing', '开始海岸巡逻自动钓鱼（无限巡逻）……') == ('info', 'session_start')
+    assert classify('MaaPetit_CoastalFishing', '开始执行任务, 数量: 1') == ('info', 'progress')
+    assert classify('MaaPetit_CoastalFishing', '任务已提交, taskIds: [42]') == ('info', 'progress')
+    assert classify('MaaPetit_CoastalFishing', '自动流已暂停') == ('info', 'progress')
+    assert classify('MaaPetit_CoastalFishing', '自动流已恢复') == ('info', 'progress')
 
 
 def test_classify_failure_scene_is_critical():
@@ -77,6 +78,12 @@ def test_classify_waypoint_timeout_is_warn_only():
     severity, kind = classify("MaaPetit_CoastalFishing", "码头 3-DOF 绕行超时退出（耗时=11.23s）。")
     assert severity == "warn"
     assert kind == "progress"
+
+
+def test_failure_and_stop_evidence_is_action_specific():
+    assert classify("MaaPetit_InlandLakeFishing", "无法连接游戏窗口") == ("critical", "failure")
+    assert classify("MaaPetit_CoastalFishing", "自动砍树已停止。") == ("info", "progress")
+    assert classify("MaaPetit_TreeChopping", "自动砍树已停止（共完成 61 处砍树点）。") == ("info", "session_end")
 
 
 def test_parse_fish_counts_and_rarity():
@@ -108,38 +115,25 @@ def test_tree_stopped_summary():
     assert classify('MaaPetit_TreeChopping', '自动砍树已停止。')[1] == 'stopping'
 
 
-def test_seed_real_logs(host_path):
-    import pytest
-
+def test_seed_sanitized_lifecycle_fixture(host_path):
     hub = SourceHub(str(host_path))
     stream = EventStream(hub)
     seeded = stream.seed()
-    # 宿主会清理 debug/messages（0.2.6 实测 17:57 只剩 1 个文件），
-    # 日志量不足时只验证不崩溃，历史统计改由账本覆盖（PRD v2）
-    if seeded < 20:
-        pytest.skip("宿主已清理调试日志，跳过历史回归")
+    assert seeded == 2
     assert len(stream.ring) <= 500
-    # 心跳不进可见缓冲
-    assert all(e.kind != "heartbeat" for e in stream.ring)
-    # Real logs are ephemeral and may contain only an active session. Lifecycle
-    # completion is covered by deterministic fixtures in this test module.
+    assert all(event.kind != "heartbeat" for event in stream.ring)
     assert hub.health()
+    assert stream.current is None
 
 
-def test_scan_history_real(host_path):
+def test_scan_history_sanitized_fixture(host_path):
     from datetime import datetime, timedelta
 
-    import pytest
-
-    since = datetime.now().astimezone() - timedelta(days=5)
-    records = scan_history(host_path / "debug" / "messages", since)
-    if not records:
-        pytest.skip("宿主已清理调试日志，历史会话改由账本提供")
-    assert all(r.ended_at >= since for r in records)
-    # 日志可能只保留砍树等非钓鱼会话，或整场空竿。固定样例另行验证正数渔获。
-    assert all(r.catches >= 0 for r in records)
-    if any(r.fish for r in records):
-        assert any(r.catches > 0 for r in records)
+    now = datetime.fromisoformat("2026-12-20T09:00:00+08:00")
+    records = scan_history(host_path / "debug" / "messages", now - timedelta(days=1), now)
+    assert len(records) == 1
+    assert records[0].casts == 10
+    assert records[0].catches == 10
 
 
 def test_scan_history_pond_fixture(tmp_path):

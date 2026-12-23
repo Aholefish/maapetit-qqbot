@@ -64,7 +64,8 @@ def test_live_round_details_and_screen(tmp_path, monkeypatch):
     state = LiveState.__new__(LiveState)
     state.history = SimpleNamespace(ledger=ledger)
     current = SimpleNamespace(action=session.action, started_at=session.started_at, last_message='')
-    state.snapshot = lambda *args: SimpleNamespace(current=current, current_label='海岸钓鱼', elapsed_seconds=1800)
+    state.snapshot = lambda *args: SimpleNamespace(current=current, current_label='海岸钓鱼', elapsed_seconds=1800,
+                                                   host_status=SimpleNamespace(phase='running'))
     stats = state.round_stats()
     assert stats.fish == [('沙丁鱼', 6), ('赤魟', 3), ('月亮鱼', 1)]
     assert stats.radiant_fish == {'赤魟': 1}

@@ -23,7 +23,7 @@ def test_event_to_alert_to_outbox(tmp_path, temp_home):
     messages = host / "debug" / "messages"
     messages.mkdir(parents=True)
     log = messages / "20261210-111.log"
-    now = datetime.now().astimezone()
+    now = datetime.fromisoformat("2026-12-20T09:30:00+08:00")
     start = now - timedelta(minutes=20)
     with log.open("a", encoding="utf-8") as fh:
         fh.write(
@@ -85,6 +85,6 @@ def test_event_to_alert_to_outbox(tmp_path, temp_home):
         assert outbox.exists()
         content = outbox.read_text(encoding="utf-8")
         assert "已停止" in content
-        assert "失败现场" in content
+        assert "主界面工具栏持续被未知界面遮挡" in content
 
     asyncio.run(run())

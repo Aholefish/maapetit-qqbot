@@ -153,6 +153,7 @@ def test_round_never_uses_totals_or_last(tmp_path, monkeypatch):
     state = LiveState(hub, events, index.perf, StatsSource(hub,index.ledger), HostConfigSource(hub), index)
     monkeypatch.setattr(state_mod.processes, 'host_processes', lambda: [state_mod.processes.HostProcess(1,'MaaPetit.exe')])
     now = util.now_local()
+    monkeypatch.setattr(state_mod, 'read_runtime', lambda *_: state_mod.Runtime('running', now.timestamp()))
     events.current = SessionState(action='MaaPetit_CoastalFishing',started_at=now,last_event_at=now)
     session = bucket['sessions'][0]
     session['started_at'] = now.isoformat()

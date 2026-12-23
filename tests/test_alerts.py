@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 
 from maapetit_bot import settings
 from maapetit_bot.core.alerts import AlertEngine, _session_key
+from maapetit_bot.sources.runtime import Runtime
 from maapetit_bot.core.state import LiveState
 from maapetit_bot.sources import (
     EventStream,
@@ -39,9 +40,11 @@ def _engine(tmp_path, cfg: settings.Config, host_path=None):
     return engine, sender, events
 
 
-def _event(message, action="MaaPetit_AutoCook", severity="critical", kind="failure"):
+def _event(message, action="MaaPetit_AutoCook", severity=None, kind=None):
     now = datetime.now().astimezone()
-    severity, kind = classify(action, message)
+    if kind is None:
+        inferred_severity, kind = classify(action, message)
+        severity = severity or inferred_severity
     return __import__("maapetit_bot.sources.events", fromlist=["Event"]).Event(
         at=now,
         pid=1,
@@ -70,12 +73,12 @@ def test_critical_failure_alerts_once(tmp_path):
 
     async def run():
         message = '失败现场：{"stage": "coastal_hidden_hud_stuck", "reason": "主界面工具栏持续被未知界面遮挡"}'
-        event = _event(message, action="MaaPetit_CoastalFishing")
+        event = _event(message, action="MaaPetit_CoastalFishing", severity="critical", kind="failure")
         await confirmed_failure(engine, [event, event])
         await confirmed_failure(engine, [event])
         assert len(sender.messages) == 1
         assert "已停止" in sender.messages[0][0]
-        assert "失败现场" in sender.messages[0][0]
+        assert "主界面工具栏持续被未知界面遮挡" in sender.messages[0][0]
         assert "MXU" not in sender.messages[0][0]
 
     asyncio.run(run())
@@ -90,7 +93,7 @@ def test_safe_stop_is_completion_not_failure(tmp_path):
 
     async def run():
         message = "「开始烹饪」按钮当前不可用（材料已耗尽或未满足配方，共完成 37 轮），自动做菜安全停止。"
-        await engine.handle_new_events([_event(message)])
+        await engine.handle_new_events([_event(message, severity="info", kind="session_end")])
         assert len(sender.messages) == 1
         assert "已完成" in sender.messages[0][0]
         assert "共完成 37 轮烹饪" in sender.messages[0][0]
@@ -104,7 +107,7 @@ def test_normal_completion_not_sent_by_default(tmp_path):
 
     async def run():
         message = "海岸巡逻自动钓鱼已停止：共抛竿 50 次，完成收竿 48 次；渔获统计：沙丁鱼 ×30。"
-        await engine.handle_new_events([_event(message)])
+        await engine.handle_new_events([_event(message, severity="info", kind="session_end")])
         assert sender.messages == []
 
     asyncio.run(run())
@@ -120,11 +123,13 @@ def test_quiet_hours_suppress_non_critical(tmp_path):
 
     async def run():
         message = "海岸巡逻自动钓鱼已停止：共抛竿 5 次；渔获统计：沙丁鱼 ×1。"
-        await engine.handle_new_events([_event(message)])
+        await engine.handle_new_events([_event(message, severity="info", kind="session_end")])
         assert sender.messages == []
         critical = _event(
             '失败现场：{"stage": "coastal_hidden_hud_stuck", "reason": "主界面被遮挡"}',
             action="MaaPetit_CoastalFishing",
+            severity="critical",
+            kind="failure",
         )
         await confirmed_failure(engine, [critical])
         assert len(sender.messages) == 1
@@ -138,14 +143,18 @@ def test_stopped_alert_disabled(tmp_path):
     engine, sender, _ = _engine(tmp_path, cfg)
 
     async def run():
-        await engine.handle_new_events([_event("「开始烹饪」按钮变为不可用，自动做菜安全停止。")])
+        await engine.handle_new_events([_event(
+            "「开始烹饪」按钮变为不可用，自动做菜安全停止。",
+            severity="info",
+            kind="stopping",
+        )])
         assert sender.messages == []
 
     asyncio.run(run())
 
 
-def test_streak_not_sent_after_task_stopped(temp_home, host_path=None):
-    """任务已停止（没有当前会话）时，不应再推连续失败；有新失败记录才推一次。"""
+def test_failure_streak_is_not_a_lifecycle_alert(temp_home, host_path=None):
+    """性能连续失败不应绕过宿主生命周期发送停止告警。"""
     import asyncio
     from datetime import datetime, timedelta
 
@@ -276,6 +285,8 @@ def test_periodic_status_push(temp_home):
     class Snap:
         at = datetime.now().astimezone()
         host_alive = True
+        host_pids = [1]
+        runtime = Runtime('running')
         current = Cur()
         current_label = "海岸巡逻自动钓鱼"
         elapsed_seconds = 600
@@ -317,7 +328,7 @@ def test_start_notification_is_independent_of_periodic_status_options(tmp_path):
     cfg.alerts.periodic_enabled = False
     cfg.alerts.status_screenshot = False
     engine, sender, _ = _engine(tmp_path, cfg)
-    event = _event('开始执行任务, 数量: 1', action='MaaPetit_CoastalFishing', kind='session_start')
+    event = _event('开始执行任务, 数量: 1', action='MaaPetit_CoastalFishing', severity='info', kind='session_start')
     async def run():
         await engine.handle_new_events([event])
     asyncio.run(run())
@@ -334,22 +345,21 @@ def test_run_observer_start_and_completion(tmp_path, monkeypatch):
     cfg.alerts.notify_completion = True
     cfg.alerts.quiet_start, cfg.alerts.quiet_end = '00:00', '23:59'
     engine, sender, _ = _engine(tmp_path, cfg)
-    snap = engine.state.snapshot()
-    snap.host_alive, snap.host_pids = True, [22]
+    from dataclasses import replace
+    snap = replace(engine.state.snapshot(), host_alive=True, host_pids=[22])
     monkeypatch.setattr(engine.state, 'snapshot', lambda **kw: snap)
     capture = AsyncMock(return_value=NS(ok=True, source='screen', jpeg=b'fresh'))
     engine.shots = NS(capture=capture)
     async def run():
+        nonlocal snap
         for offset in (0, 125):
             at = datetime.now().astimezone() + timedelta(seconds=offset)
-            snap.current = NS(action='MaaPetit_InlandLakeFishing', pid=22, started_at=at, last_message='开始', last_event_at=at)
-            snap.current_label = '鱼塘自动钓鱼'
-            snap.runtime = Runtime('running', at.timestamp())
+            task = NS(action='MaaPetit_InlandLakeFishing', pid=22, started_at=at, last_message='开始', last_event_at=at)
+            snap = replace(snap, current=task, current_label='鱼塘自动钓鱼', runtime=Runtime('running', at.timestamp()))
             await engine.observe_run(snap)
             await engine.observe_run(snap)
             assert sender.messages[-1] == (cards.status_card(snap), [b'fresh'])
-            snap.current = None
-            snap.runtime = Runtime('idle', at.timestamp(), at.timestamp()+120, 'completed')
+            snap = replace(snap, current=None, runtime=Runtime('idle', at.timestamp(), at.timestamp()+120, 'completed'))
             await engine.observe_run(snap)
             await engine.observe_run(snap)
             assert '已完成' in sender.messages[-1][0] and '2 分钟' in sender.messages[-1][0]
@@ -399,11 +409,10 @@ def test_controlled_repeat_start_in_same_second_keeps_interval(tmp_path, monkeyp
     cfg.alerts.periodic_on_start = False
     cfg.alerts.periodic_minutes = 1
     cfg.alerts.daily_report = False
-    cfg.alerts.failure_streak = cfg.alerts.silent_task = False
+    cfg.alerts.silent_task = False
     cfg.alerts.quiet_start = cfg.alerts.quiet_end = '00:00'
     engine, sender, _ = _engine(tmp_path, cfg)
     start = engine.state.snapshot().at
-    time.sleep(0.1)
     engine.state.events.current = SessionState(action='MaaPetit_InlandLakeFishing', started_at=start, last_event_at=start, pid=1)
     event = Event(at=start, pid=1, action='MaaPetit_InlandLakeFishing', message='开始', severity='info', kind='session_start')
     with patch('maapetit_bot.core.alerts.time.monotonic', return_value=300), \
@@ -412,6 +421,7 @@ def test_controlled_repeat_start_in_same_second_keeps_interval(tmp_path, monkeyp
         asyncio.run(engine.tick())
         from types import SimpleNamespace
         snap = SimpleNamespace(current=engine.state.events.current, host_alive=True, at=start,
+                               runtime=Runtime('running'), host_pids=[1],
                                health_warning='', elapsed_seconds=0, current_label='', tasks=[],
                                today_sessions=0, today_minutes=0, limit_minutes=None,
                                progress_catches=None, progress_casts=None, stats=None, qq_connected=True,

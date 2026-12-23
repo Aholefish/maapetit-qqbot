@@ -57,6 +57,10 @@ def test_report_returns_png(temp_home, host_path):
 
 
 def test_fishing_daily_and_round(temp_home, host_path):
+    from maapetit_bot import util
+    from test_ledger import _write_ledger
+
+    _write_ledger(host_path, util.stat_day())
     kernel = _make_kernel(temp_home, host_path)
 
     async def run():
@@ -116,13 +120,17 @@ def test_console_and_engine_share_render(temp_home, host_path):
     from types import SimpleNamespace
     kernel.events.current = SimpleNamespace(action='MaaPetit_CoastalFishing', started_at=now-timedelta(minutes=2),
                                             last_event_at=now,last_message='',pid=1,cooking_rounds=0)
-    async def requests():
+    from maapetit_bot.sources.runtime import Runtime
+    from unittest.mock import patch
+    @patch('maapetit_bot.core.state.read_runtime', return_value=Runtime('running', (now-timedelta(minutes=2)).timestamp()))
+    async def requests(_runtime):
         for mode in ('total','daily','yesterday','round','last','bad'):
             with __import__('unittest.mock',fromlist=['patch']).patch('maapetit_bot.core.state.processes.host_processes',return_value=[SimpleNamespace(pid=1)]):
                 res = await render(mode)
             assert (res.status_code == 400 and mode == 'bad') or (res.status_code == 200 and res.body[:4] == b'\x89PNG'), (mode,res.status_code)
     asyncio.run(requests())
     html = templates.CONSOLE_HTML
+    assert 's-streak' not in html and 'failure_streak' not in html
     assert 'id="s-status-shot"' in html and 'id="s-report-time"' in html and 'trend' not in html
     diag = asyncio.run(routes['/api/diag']())
     assert diag['harvest'] and any(s['key'] == 'ledger' and s['ok'] for s in diag['sources'])

@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-import dataclasses
+import copy
+import logging
 import re
 import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -14,6 +15,7 @@ from ..sources import EventStream, FishingStats, HistoryIndex, HostConfigSource,
 from ..sources.events import Event, SessionState, action_label, task_category
 from ..win32 import processes
 from ..sources.runtime import Runtime, read_runtime
+from .host_status import HostEvidence, HostStatus, determine_host_status
 
 STALE_SESSION_MINUTES = 20
 
@@ -63,7 +65,7 @@ class RoundStats:
         return self.catches / hours if hours > 0.01 else 0.0
 
 
-@dataclass
+@dataclass(frozen=True)
 class Snapshot:
     at: datetime
     host_alive: bool
@@ -82,8 +84,25 @@ class Snapshot:
     today_success_rate: float | None
     health_warning: str
     runtime: Runtime = field(default_factory=Runtime)
+    host_status: HostStatus = field(init=False)
+    host_born: float = 0
     qq_connected: bool = False
     source_health: list[dict[str, Any]] = field(default_factory=list)
+
+    def __post_init__(self):
+        started = self.current.started_at.timestamp() if self.current else 0
+        evidence = HostEvidence(len(self.host_pids), self.runtime, session_start=started, born=self.host_born)
+        status = determine_host_status(evidence)
+        object.__setattr__(self, 'host_status', status)
+        if status.phase != 'running':
+            object.__setattr__(self, 'tasks', [
+                replace(task, state=status.phase, detail='') if task.state == 'running' else task
+                for task in self.tasks
+            ])
+
+    @property
+    def identity(self):
+        return (tuple(self.host_pids), self.host_born, self.runtime.start, self.runtime.ids)
 
 
 class LiveState:
@@ -108,15 +127,17 @@ class LiveState:
         self._lock = threading.RLock()
         self._cache: tuple[float, Snapshot] | None = None
         self._runtime_paused: bool | None = None
-        self._runtime_session: tuple[int, int] | None = None
-        self._runtime_transitions: list[tuple[str, float, tuple[int, int]]] = []
+        self._runtime_session: tuple | None = None
+        self._last_difference = None
 
     def round_stats(self, max_age: float = 1.0) -> RoundStats:
         snap = self.snapshot(max_age)
-        if not snap.current:
-            if snap.host_alive and snap.runtime.phase != 'idle':
+        phase = snap.host_status.phase
+        if not snap.current or phase != 'running':
+            if phase not in ('offline', 'idle'):
                 return RoundStats(active=False, issue={'running': '宿主任务运行中，等待本轮明细',
-                    'preparing': '宿主正在准备任务'}.get(snap.runtime.phase, '暂时无法确认任务状态'))
+                    'paused': '宿主任务已暂停', 'stopping': '宿主任务正在停止',
+                    'preparing': '宿主正在准备任务'}.get(phase, '暂时无法确认任务状态'))
             return RoundStats(active=False)
         current = snap.current
         candidates = []
@@ -206,17 +227,9 @@ class LiveState:
             current = self.events.current
             runtime = read_runtime(self.hub, host_procs[0], now) if len(host_procs) == 1 else Runtime()
             born = (getattr(host_procs[0], 'started_at', None) or 0) if len(host_procs) == 1 else 0
-            runtime_session = (host_procs[0].pid, int(runtime.start)) if len(host_procs) == 1 else None
-            if runtime_session != self._runtime_session:
-                self._runtime_session = runtime_session
-                self._runtime_paused = None
-            if runtime_session and runtime.phase == 'running':
-                if self._runtime_paused is not None and runtime.paused != self._runtime_paused:
-                    self._runtime_transitions.append((
-                        'paused' if runtime.paused else 'resumed', now.timestamp(), runtime_session
-                    ))
-                    self._runtime_transitions = self._runtime_transitions[-20:]
-                self._runtime_paused = runtime.paused
+            if current and (current.started_at.timestamp() < born or
+                            (runtime.start and current.started_at.timestamp() < runtime.start - 2)):
+                current = None
             # D1 events are process-local and may not contain the task that was
             # already running when the bot restarted. Recover only from one
             # matching running ledger session and a confirmed live host run.
@@ -226,25 +239,14 @@ class LiveState:
                 doc = ledger.doc()
                 running = ledger.running_rounds(doc) if doc is not None else []
                 eligible = [s for s in running if s.started_at and
-                            s.started_at.timestamp() >= born - 5 and
-                            (not runtime.start or abs(s.started_at.timestamp() - runtime.start) <= 300)]
+                            max(born, runtime.start - 2) <= s.started_at.timestamp() <= now.timestamp() + 1 and
+                            (not runtime.start or s.started_at.timestamp() <= runtime.start + 300)]
                 if len(eligible) == 1:
                     session = eligible[0]
-                    restored = self.events.current
-                    if restored is None:
-                        restored = SessionState(
-                            pid=0, action=session.action, started_at=session.started_at,
-                            last_event_at=now, last_message="从宿主运行态与账本恢复当前任务",
-                        )
-                        self.events.current = restored
-                    current = restored
-            if (current and runtime.phase == 'idle' and current.started_at.timestamp() > runtime.finish
-                    and current.started_at.timestamp() >= born):
-                # Agent started a new task before the desktop log caught up.
-                runtime = Runtime()
-            if current and (len(host_procs) != 1 or runtime.phase in ('idle', 'preparing')
-                            or (runtime.start and current.started_at.timestamp() < runtime.start - 2)
-                            or current.started_at.timestamp() < born
+                    current = SessionState(pid=0, action=session.action, started_at=session.started_at,
+                                           last_event_at=now, last_message='从宿主运行态与账本恢复当前任务')
+            if current and (len(host_procs) != 1 or runtime.phase == 'preparing'
+                            or (runtime.phase == 'idle' and current.started_at.timestamp() <= runtime.finish)
                             or (runtime.phase == 'unknown' and now - current.last_event_at > timedelta(minutes=STALE_SESSION_MINUTES))):
                 current = None
             perf_today = self.perf.summary(1, now)
@@ -263,7 +265,8 @@ class LiveState:
                 host_alive=host_alive,
                 host_pids=[p.pid for p in host_procs],
                 runtime=runtime,
-                current=current,
+                host_born=born,
+                current=copy.copy(current),
                 current_label=label,
                 elapsed_seconds=(now - current.started_at).total_seconds() if current else 0.0,
                 limit_minutes=limit,
@@ -322,11 +325,25 @@ class LiveState:
         """仅汇报实际运行时长；自定义停止上限不作为运行时间展示。"""
         return None
 
-    def take_runtime_transitions(self) -> list[tuple[str, float, tuple[int, int]]]:
+    def observe(self, snap: Snapshot) -> list[tuple]:
+        """仅由轮询者提交采样；查询不改变事件流，也不生成通知。"""
         with self._lock:
-            items = list(self._runtime_transitions)
-            self._runtime_transitions.clear()
-            return items
+            phase = snap.host_status.phase
+            legacy = snap.runtime.phase if snap.host_alive else 'offline'
+            difference = (legacy, phase, snap.host_status.reason) if legacy != phase else None
+            if difference and difference != self._last_difference:
+                logging.getLogger('bot').info('宿主状态对照 %s -> %s：%s', *difference)
+            self._last_difference = difference
+            if phase in ('running', 'paused') and snap.current and not snap.current.pid and self.events.current is None:
+                self.events.current = copy.copy(snap.current)
+            if phase == 'unknown':
+                return []
+            previous = self._runtime_paused if self._runtime_session == snap.identity else None
+            self._runtime_session = snap.identity
+            self._runtime_paused = phase == 'paused' if phase in ('running', 'paused') else None
+            if previous is None or self._runtime_paused is None or previous == self._runtime_paused:
+                return []
+            return [('paused' if self._runtime_paused else 'resumed', snap.at.timestamp(), snap.identity)]
 
     def invalidate(self) -> None:
         with self._lock:
@@ -370,6 +387,9 @@ def _action_for_task(task_name: str, known_actions: list[str]) -> str | None:
 
 TASK_STATE_LABELS = {
     "running": "运行中",
+    "paused": "已暂停",
+    "stopping": "正在停止",
+    "unknown": "状态待确认",
     "done": "已完成",
     "failed": "失败",
     "idle": "未启动",

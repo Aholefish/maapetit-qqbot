@@ -43,7 +43,8 @@ def fixture(tmp_path, running, task=42, reason='跨日切换'):
 def test_running_across_cut(tmp_path, monkeypatch, action):
     a, _, start, end = fixture(tmp_path, True)
     current = SimpleNamespace(action=action, started_at=start, last_message='')
-    monkeypatch.setattr(a.state, 'snapshot', lambda *args: SimpleNamespace(current=current, current_label='钓鱼', stats=True))
+    monkeypatch.setattr(a.state, 'snapshot', lambda *args: SimpleNamespace(current=current, current_label='钓鱼', stats=True,
+                                                                                      host_status=SimpleNamespace(phase='running')))
     monkeypatch.setattr(util, 'now_local', lambda: end)
     stats = a.state.round_stats()
     assert stats.started_at == start and stats.catches == stats.casts == 20

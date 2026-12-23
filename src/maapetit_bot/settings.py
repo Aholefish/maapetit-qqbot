@@ -165,7 +165,6 @@ class QqConfig:
 @dataclass
 class AlertConfig:
     task_stopped: bool = True
-    failure_streak: bool = True
     host_exit: bool = True
     silent_task: bool = False
     daily_report: bool = True
@@ -179,7 +178,6 @@ class AlertConfig:
     quiet_start: str = "01:00"
     quiet_end: str = "05:40"
     silent_minutes: int = 30
-    streak_threshold: int = 3
     # 定时状态推送
     status_screenshot: bool = True
     periodic_enabled: bool = False      # 是否按间隔定时推送状态
@@ -257,7 +255,6 @@ class Config:
             },
             "alerts": {
                 "task_stopped": self.alerts.task_stopped,
-                "failure_streak": self.alerts.failure_streak,
                 "host_exit": self.alerts.host_exit,
                 "silent_task": self.alerts.silent_task,
                 "daily_report": self.alerts.daily_report,
@@ -271,7 +268,6 @@ class Config:
                 "quiet_start": self.alerts.quiet_start,
                 "quiet_end": self.alerts.quiet_end,
                 "silent_minutes": self.alerts.silent_minutes,
-                "streak_threshold": self.alerts.streak_threshold,
                 "periodic_enabled": self.alerts.periodic_enabled,
                 "periodic_minutes": self.alerts.periodic_minutes,
                 "periodic_on_start": self.alerts.periodic_on_start,

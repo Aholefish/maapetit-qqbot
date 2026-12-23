@@ -118,21 +118,60 @@ class SessionState:
 
 # ---------------------------------------------------------------- 分类
 
-_CRITICAL_MARKERS = ("失败现场", "动作返回失败", "不可用", "耗尽", "崩溃", "异常退出", "无法")
-_WARN_MARKERS = ("超时", "失败", "异常", "取消本次", "错误", "重试")
-_START_MARKERS = ("开始", "已启动", "启动…", "启动...", "开始执行任务")
-_PAUSE_MARKERS = ("已暂停", "任务暂停", "自动流已暂停", "暂停当前自动流")
-_RESUME_MARKERS = ("已恢复", "继续执行任务", "任务继续运行", "自动流已恢复")
-_STOP_SUMMARY = re.compile(r"已停止[：:]")
-_FAILURE_REASON = re.compile(r"已停止[：:](?P<reason>[^。；]*)")
+# 这些不是自然语言关键词，而是宿主 D1 的固定证据。普通进度里的“超时”、
+# “重试”、“无法确认”、“不可用”等不能改变任务生命周期。
+_FAILURE_PREFIXES = ("失败现场：", "失败现场:")
+_FAILURE_ACTION_TEXT = "动作返回失败"
+_FAILURE_MESSAGES = {"无法连接游戏窗口"}
+_STOPPING_MESSAGES = {
+    "MaaPetit_CoastalFishing": {"已偏离海岸较远且周围未重新发现海面，海岸巡逻安全停止，避免在障碍物处卡住。"},
+    "MaaPetit_InlandLakeFishing": {"鱼塘自动钓鱼停止。"},
+    "MaaPetit_TreeChopping": {"自动砍树已停止。"},
+}
+_WARN_MARKERS = ("超时", "失败", "异常", "错误", "重试")
 _HEARTBEAT_ACTIONS = {"MaaPetit_Daily_Message"}
-# 宿主 0.2.6 起把收尾句改成「海岸巡逻自动钓鱼结束：共抛竿 492 次…」，
-# 且"安全停止"表示正常安全退出（偏离海岸/材料耗尽），不再是失败。
-_SESSION_END_VERBS = ("已停止", "已结束", "已退出", "安全停止", "结束：", "结束:")
-# 带统计的收尾句：一定代表一次任务结束，优先级高于失败判定
-_SUMMARY_MARKERS = re.compile(r"共抛竿\s*\d+\s*次|共完成\s*\d+\s*轮|渔获统计\s*[：:]|已完成\s*\d+\s*轮")
-# 真正代表失败的字样；「安全停止 / 材料耗尽 / 不可用」属于正常收尾
-_ABNORMAL_MARKERS = ("失败现场", "动作返回失败", "动作失败", "异常", "崩溃")
+_FISHING_ACTIONS = {
+    "MaaPetit_CoastalFishing", "MaaPetit_Fishing", "MaaPetit_FishingSpot",
+    "MaaPetit_BazaarFishing", "MaaPetit_BazaarBridgeFishing",
+    "MaaPetit_FishingBazaarBridge", "MaaPetit_InlandLakeFishing",
+}
+_TREE_ACTIONS = {"MaaPetit_TreeChopping", "MaaPetit_TreeChoppingLineRoute", "MaaPetit_TreeChoppingLowAngle"}
+# 由宿主 action 源码生成的启动模板（括号内参数随配置变化）。
+_START_TEMPLATES = {
+    "MaaPetit_CoastalFishing": re.compile(r"^开始海岸巡逻自动钓鱼（.+）……$"),
+    "MaaPetit_InlandLakeFishing": re.compile(r"^鱼塘自动钓鱼已启动（.+）。$"),
+    "MaaPetit_BazaarFishing": re.compile(r"^开始星空街市绕桥自动钓鱼（.+）……$"),
+    "MaaPetit_BazaarBridgeFishing": re.compile(r"^开始星空街市绕桥自动钓鱼（.+）……$"),
+    "MaaPetit_FishingBazaarBridge": re.compile(r"^开始星空街市绕桥自动钓鱼（.+）……$"),
+    "MaaPetit_AutoCook": re.compile(r"^自动做菜已启动（.+）。$"),
+    "MaaPetit_TreeChopping": re.compile(r"^自动砍树已启动（.+）。$"),
+    "MaaPetit_TreeChoppingLineRoute": re.compile(r"^自动砍树已启动（.+）。$"),
+    "MaaPetit_TreeChoppingLowAngle": re.compile(r"^低俯角倒走砍树已启动（.+）。$"),
+}
+# 固定汇总前缀。只要前缀和宿主的统计字段同时存在，才关闭会话。
+_FISHING_END_RE = re.compile(
+    r"^(?:海岸巡逻自动钓鱼(?:已停止|结束)|鱼塘自动钓鱼已停止|星空街市绕桥钓鱼(?:已停止|结束))"
+    r"[：:].*(?:共抛竿\s*\d+\s*次|成功钓获\s*\d+\s*条).*。$"
+)
+_COOK_END_RE = re.compile('|'.join((
+    r'已完成设定的 \d+ 轮自动做菜，任务安全结束。',
+    r'自动做菜已手动停止（共完成 \d+ 轮）。',
+    r'「开始烹饪」按钮当前不可用（材料已耗尽或未满足配方，共完成 \d+ 轮），自动做菜安全停止。',
+    r'点击「开始烹饪」后未进入烹饪（可能背包已满或配方不可制作，已完成 \d+ 轮），自动做菜安全停止。',
+    r'(?:烹饪界面已关闭或离开|「开始烹饪」按钮变为不可用|调整数量后烹饪按钮不可用或界面关闭|'
+    r'确认帧检测到烹饪按钮不可用或界面关闭|等待本轮烹饪结算超时|等待进入烹饪超时)（已完成 \d+ 轮），自动做菜安全停止。',
+    r'背包已满，请先清理背包。自动做菜已停止（已完成 \d+ 轮，本轮未计入）。',
+)))
+_TREE_END_RE = re.compile('|'.join((
+    r'自动砍树已(?:手动)?停止（共完成 \d+ 处砍树点）。',
+    r'检测到「联机生机值已耗尽」提示，自动砍树安全停止（共完成 \d+ 处(?:砍树点)?）。',
+    r'(?:已沿(?:地砖|白线)走到路线终点|已倒走至白线路线终点)，自动砍树完成（共完成 \d+ 处砍树点）。',
+    r'已达到设定(?:砍树上限|的砍树数量)（\d+ 处），自动砍树完成。',
+    r'(?:体力不足且没有可吃的食物|检测到「联机生机值已耗尽」提示)，自动砍树停止（共 \d+ 处）。',
+)))
+_FAILURE_REASON = re.compile(r"已停止[：:](?P<reason>[^。；]*)")
+# 仅用于汇总解析，不参与事件分类。
+_ABNORMAL_MARKERS = _FAILURE_PREFIXES + (_FAILURE_ACTION_TEXT,)
 _COOK_ROUND_RE = re.compile(r"已完成第\s*(\d+)\s*轮烹饪")
 
 _CAST_RE = re.compile(r"共抛竿\s*(\d+)\s*次")
@@ -152,47 +191,36 @@ _CAST_NO_RE = re.compile(r"第\s*(\d+)\s*竿")
 
 
 def classify(action: str, message: str) -> tuple[str, str]:
-    """返回 ``(severity, kind)``。"""
-    text = message or ""
-    if action in _HEARTBEAT_ACTIONS and text.strip() == HEARTBEAT_TEXT:
+    """按宿主固定 D1 模板分类；无法证明生命周期时一律保留为 progress。"""
+    text = (message or "").strip()
+    if action in _HEARTBEAT_ACTIONS and text == HEARTBEAT_TEXT:
         return "info", "heartbeat"
-    if "失败现场" in text or "动作返回失败" in text:
+    if text.startswith(_FAILURE_PREFIXES) or text in _FAILURE_MESSAGES or text == _FAILURE_ACTION_TEXT:
         return "critical", "failure"
-    # 带统计的收尾句（共抛竿 N 次 / 共完成 N 轮 / 渔获统计：…）一定是一次任务结束
-    if _SUMMARY_MARKERS.search(text) or (
-        action == 'MaaPetit_TreeChopping' and re.search(r'已停止[（(]共完成\s*\d+\s*处砍树点[）)]', text)
-    ):
-        severe = any(m in text for m in _ABNORMAL_MARKERS)
-        return ("critical" if severe else "info"), "session_end"
-    if any(v in text for v in _SESSION_END_VERBS):
-        # 只有停止语义、没有统计：先记为 soft stop，等收尾汇总句到达后再合并关闭
+    # 失败证据必须是宿主完整固定消息；普通进度中附带的词不能升级。
+    # 例如“镜头位移无法确认……动作返回失败”仍包含宿主失败动作证据，
+    # 因此保留对固定失败短语的精确识别。
+    if _FAILURE_ACTION_TEXT in text and text.endswith(_FAILURE_ACTION_TEXT):
+        return "critical", "failure"
+
+    start_re = _START_TEMPLATES.get(action)
+    if start_re and start_re.fullmatch(text):
+        return "info", "session_start"
+    if action in _FISHING_ACTIONS and _FISHING_END_RE.fullmatch(text):
+        return "info", "session_end"
+    if action == "MaaPetit_AutoCook" and _COOK_END_RE.fullmatch(text):
+        return "info", "session_end"
+    if action in _TREE_ACTIONS and _TREE_END_RE.fullmatch(text):
+        return "info", "session_end"
+    if text in _STOPPING_MESSAGES.get(action, set()):
         return "info", "stopping"
-    if any(marker in text for marker in _PAUSE_MARKERS):
-        return "info", "session_paused"
-    if any(marker in text for marker in _RESUME_MARKERS):
-        return "info", "session_resumed"
-    if action.startswith("MaaPetit_") and ("开始执行任务" in text or "任务已提交" in text):
-        return "info", "session_start"
-    # 0.3.0-beta.2 巡逻预判会在位移不确定时改用水域检查，不代表会话终止。
-    # 显式失败、停止与汇总已优先处理；保留其他致命标记和非巡逻事件的判定。
-    if (re.search(r'巡逻预判[：:]\s*镜头位移无法确认', text)
-            and not any(m in text for m in _CRITICAL_MARKERS if m != '无法')
-            and not any(m in text for m in _ABNORMAL_MARKERS)):
-        return 'info', 'progress'
-    if any(m in text for m in _CRITICAL_MARKERS):
-        return "critical", "failure"
-    if any(m in text for m in _WARN_MARKERS):
-        return "warn", "progress"
+
+    # 宿主没有可靠的固定 D1 暂停/恢复模板；这两个事件由 runtime.py 的
+    # client-main.log 状态转换产生，不能从普通消息关键词猜测。
     if parse_radiant_catch(text)[0]:
-        # 焕彩个体单独通知，标记成独立事件类型
         return "info", "radiant"
-    if "常驻辅助" in text:
-        # 常驻辅助开关不是任务会话，避免把"辅助已启动"误判成任务在跑
-        return "info", "progress"
-    if any(m in text for m in _START_MARKERS) and (
-        "钓鱼" in text or "做菜" in text or "巡" in text or "探索" in text
-    ):
-        return "info", "session_start"
+    if any(marker in text for marker in _WARN_MARKERS):
+        return "warn", "progress"
     return "info", "progress"
 
 

@@ -126,17 +126,6 @@ class PerfSource:
             "records": records,
         }
 
-    def failure_streak(self, action: str) -> int:
-        """同一任务最近连续失败次数（按结束时间倒序）。"""
-        streak = 0
-        for record in reversed(self.records()):
-            if record.action != action:
-                continue
-            if record.succeeded:
-                break
-            streak += 1
-        return streak
-
     def last_record(self, action: str) -> "PerfRecord | None":
         for record in reversed(self.records()):
             if record.action == action:

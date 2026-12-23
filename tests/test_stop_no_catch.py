@@ -150,7 +150,8 @@ def fishing(tmp_path, monkeypatch):
     monkeypatch.setattr(alerts, 'time', NS(monotonic=lambda: clock.now))
     monkeypatch.setattr(alerts, '_quiet', lambda *a: clock.quiet)
     task = NS(pid=1, action='MaaPetit_InlandLakeFishing', started_at=util.now_local())
-    snap = NS(host_alive=True, current=task, progress_catches=0)
+    from maapetit_bot.sources.runtime import Runtime
+    snap = NS(host_alive=True, host_pids=[1], runtime=Runtime('running'), current=task, progress_catches=0)
     path = e.state.hostcfg.config_path
     path.parent.mkdir(parents=True, exist_ok=True)
 

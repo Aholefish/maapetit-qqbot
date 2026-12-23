@@ -32,7 +32,6 @@ from ..sources import (
     SourceHub,
     StatsSource,
 )
-from ..win32 import processes
 from ..web.app import WebConsole
 
 HOST_GRACE_SECONDS = 300
@@ -227,7 +226,7 @@ class Kernel:
     async def _host_gate_loop(self) -> None:
         while not self._stop.is_set():
             try:
-                alive = processes.host_running()
+                alive = (await asyncio.to_thread(self.state.snapshot)).host_status.phase != 'offline'
                 if alive:
                     self._absent_since = None
                     if not self._qq_running and self.cfg.qq.enabled:
@@ -256,13 +255,13 @@ class Kernel:
                 new_events = await asyncio.to_thread(self.events.poll)
                 self.state.qq_connected = self.qq.status.connected
                 snap = await asyncio.to_thread(self.state.snapshot, 0)
-                transitions = self.state.take_runtime_transitions()
+                transitions = self.state.observe(snap)
                 if transitions:
                     await self.alerts.handle_runtime_transitions(transitions)
                 if new_events:
                     self.state.invalidate()
                     self.history.invalidate()
-                    await self.alerts.handle_new_events(new_events)
+                    await self.alerts.handle_new_events(new_events, snapshot=snap)
                 await self.alerts.observe_run(snap)
                 self._write_status()
             except Exception as exc:
@@ -322,8 +321,9 @@ class Kernel:
                 "host_alive": snap.host_alive,
                 "qq_connected": self.qq.status.connected,
                 "qq_mode": self.qq.status.mode,
-                "task": snap.current_label or {'running': '运行中', 'preparing': '准备中'}.get(snap.runtime.phase, ''),
-                "task_phase": snap.runtime.phase,
+                "task": snap.current_label or {'running': '运行中', 'preparing': '准备中', 'paused': '已暂停', 'stopping': '停止中'}.get(snap.host_status.phase, ''),
+                "task_phase": snap.host_status.phase,
+                "task_reason": snap.host_status.reason,
                 "mock": self.force_mock,
             }
             (settings.data_dir() / "status.json").write_text(

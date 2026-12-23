@@ -119,7 +119,7 @@ def setup_alert(root):
     cfg = Config()
     cfg.alerts.radiant_screenshot_wait_ms = 500
     stream = EventStream(SourceHub(str(root)))
-    event = Event(datetime.now(), 22, '', '第 247 竿触发新图鉴/渔获气泡「赤魟」【焕彩】（红线控线 4 次）。',kind='radiant')
+    event = Event(datetime.fromisoformat('2026-12-20T09:30:00+08:00'), 22, '', '第 247 竿触发新图鉴/渔获气泡「赤魟」【焕彩】（红线控线 4 次）。',kind='radiant')
     folder = root/'config'/'fishing_screenshots'
     folder.mkdir(parents=True)
     shots = NS(capture=AsyncMock(return_value=NS(ok=True,source='screen',jpeg=b'screen')))
@@ -132,6 +132,7 @@ def test_prefer_log(tmp_path):
     (folder/'chosen.png').write_bytes(png())
     os.utime(folder/'chosen.png',(1,1))
     (folder/'second.png').write_bytes(png('red'))
+    os.utime(folder/'second.png', (ev.at.timestamp(), ev.at.timestamp()))
     engine.events.ring.append(Event(ev.at,22,'','已保存焕彩截图：chosen.png'))
     engine.events.ring.append(Event(ev.at,23,'','已保存焕彩截图：second.png'))
     asyncio.run(engine.handle_new_events([ev,ev]))
@@ -219,12 +220,11 @@ def test_upload_budget_preserves_bytes():
         data = png().ljust(size, b'\x00')
         assert for_upload(data) is data
         assert len(base64.b64encode(data)) + 128 < 5_000_000
-        result = for_upload(data, radiant=True)
-        if size <= 512 * 1024:
-            assert result is data
-        else:
-            assert result.startswith(b'\xff\xd8') and len(result) < size
-    assert len(for_upload(data + b'x')) <= DIRECT_LIMIT
+        assert for_upload(data, radiant=True) is data
+    oversized = data + b'x'
+    for radiant in (False, True):
+        result = for_upload(oversized, radiant=radiant)
+        assert result.startswith(b'\xff\xd8') and len(result) <= DIRECT_LIMIT
 
 
 def test_radiant_text_once():
@@ -294,14 +294,25 @@ def test_original_upload(monkeypatch,oversize, failure):
     service._allowed_for_active = lambda x:True
     service.log = Mock()
     original = png() + bytes(5 * 1024 * 1024 if oversize else 0)
+    from maapetit_bot.render import screenshot
+    original_for_upload = screenshot.for_upload
+    conversion_calls = []
+
+    def counted_for_upload(data, *, radiant=False):
+        conversion_calls.append((len(data), radiant))
+        return original_for_upload(data, radiant=radiant)
+
+    monkeypatch.setattr(screenshot, 'for_upload', counted_for_upload)
     result = asyncio.run(service._upload_and_send('a', original, radiant=True))
     assert result == (failure == '')
     assert len(messages) == int(failure in ('', 'send'))
     assert len(uploads) == 1
     if oversize:
         assert uploads[0].startswith(b'\xff\xd8') and len(uploads[0]) < 3_740_000
+        assert conversion_calls == [(len(original), True)]
     else:
         assert uploads[0] == original
+        assert conversion_calls == []
     qq.aiohttp.ClientSession.assert_called_once()
 
 

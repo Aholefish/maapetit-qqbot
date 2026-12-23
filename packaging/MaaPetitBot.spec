@@ -40,7 +40,11 @@ a = Analysis(  # noqa: F821
     [str(ROOT / "launcher.py")],
     pathex=[str(ROOT / "src")],
     binaries=[],
-    datas=[(str(ROOT / 'src/maapetit_bot/assets/avatar.png'), 'maapetit_bot/assets'), (str(changelog), '.')],
+    datas=[
+        (str(ROOT / 'src/maapetit_bot/assets/avatar.png'), 'maapetit_bot/assets'),
+        (str(ROOT / 'src/maapetit_bot/web/static'), 'maapetit_bot/web/static'),
+        (str(changelog), '.'),
+    ],
     hiddenimports=hiddenimports,
     hookspath=[],
     runtime_hooks=[],

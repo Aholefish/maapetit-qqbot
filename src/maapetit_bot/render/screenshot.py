@@ -54,8 +54,8 @@ def to_jpeg(image: Image.Image, *, slow=False) -> bytes:
 
 
 def for_upload(data: bytes, *, radiant=False) -> bytes:
-    # 焕彩原图常在达到直传上限前就上传超时，沿用独立的发送阈值。
-    if len(data) <= (512 * 1024 if radiant else DIRECT_LIMIT):
+    # 焕彩与普通图片共用预算，只有超限后才选择编码参数。
+    if len(data) <= DIRECT_LIMIT:
         return data
     with Image.open(io.BytesIO(data), formats=['JPEG', 'PNG']) as image:
         if image.width * image.height > 40_000_000:

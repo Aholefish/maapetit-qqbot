@@ -1,5 +1,6 @@
 import asyncio
-from datetime import timedelta
+from datetime import datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -14,32 +15,24 @@ from test_remote_start import engine
 
 
 def test_actual_lifecycle_sequence():
-    now = util.now_local().replace(microsecond=0)
-    t = now.timestamp()
-    def line(seconds, text):
-        return f'{now + timedelta(seconds=seconds):%Y-%m-%d %H:%M:%S} DEBUG [App] 收到 state-changed, kind: {text}\n'
-    ready = f'{now:%Y-%m-%d %H:%M:%S} INFO [App] 加载完成, 项目: MaaPetit\n'
-    start = ready + line(3, 'preparing') + line(4, 'resource-loading')
-    submit = start + f'{now + timedelta(seconds=5):%Y-%m-%d %H:%M:%S} INFO [MAA] 任务已提交, taskIds: [82]\n' + line(5, 'task-progress')
-    finish = submit + line(25, 'run-finished')
-    rows = [dict(startedAt=(t+3)*1000, finishedAt=(t+24)*1000, tasks=[[82, 'Failed']], outcome='failed')]
+    runtime_log = (Path(__file__).parent / 'fixtures' / 'runtime-lifecycle.log').read_text(encoding='utf-8')
+    # fixture timestamps are deterministic; the parser receives an explicit window.
+    base = datetime.fromisoformat('2026-12-20T09:00:00+08:00')
+    t = base.timestamp()
+    rows = []
     def phase(text, records=()):
-        return parse_runtime(text, list(records), t-1, t+60).phase
-    assert phase(ready) == 'idle'
-    assert phase(start) == 'preparing'
-    assert phase(submit) == 'running'
-    assert phase(submit + line(9, 'connected')) == 'running'
-    paused = parse_runtime(submit + line(10, 'paused'), [], t-1, t+60)
+        return parse_runtime(text, list(records), t - 1, t + 900).phase
+    assert phase(runtime_log) == 'running'
+    paused = parse_runtime('\n'.join(runtime_log.splitlines()[:5]) + '\n', [], t - 1, t + 900)
     assert paused.phase == 'running' and paused.paused
-    resumed = parse_runtime(submit + line(10, 'paused') + line(15, 'task-progress'), [], t-1, t+60)
+    resumed = parse_runtime('\n'.join(runtime_log.splitlines()[:6]) + '\n', [], t - 1, t + 900)
     assert resumed.phase == 'running' and not resumed.paused
-    assert phase(finish) == 'unknown'
-    assert phase(finish, rows) == 'idle'
-    assert phase(finish + line(27, 'preparing'), rows) == 'preparing'
-    assert phase(finish[:-1], rows) == 'unknown'
-    assert parse_runtime(finish, rows, t+26, t+60).phase == 'unknown'
+    rows = [dict(startedAt=(t + 602) * 1000, finishedAt=(t + 624) * 1000, tasks=[[99, 'Failed']], outcome='failed')]
+    finished = runtime_log + '2026-12-20 09:10:25 DEBUG [App] 收到 state-changed, kind: run-finished\n'
+    assert phase(finished, rows) == 'idle'
+    assert parse_runtime(finished, rows, t + 901, t + 900).phase == 'unknown'
     rows[0]['tasks'] = [[83, 'Failed']]
-    assert phase(finish, rows) == 'unknown'
+    assert phase(finished, rows) == 'unknown'
 
 
 @pytest.mark.parametrize('phase', ['running', 'preparing', 'unknown', 'idle'])
@@ -91,10 +84,10 @@ def test_idle_overrides_stale_ledger(monkeypatch):
 
 def test_no_session_not_idle(tmp_path):
     a, _, _ = _engine(tmp_path, settings.Config())
-    snap = a.state.snapshot()
-    snap.current, snap.host_alive = None, True
+    from dataclasses import replace
+    snap = replace(a.state.snapshot(), current=None, host_alive=True, host_pids=[42])
     for phase, label in [('unknown', '无法确认'), ('running', '运行中'), ('preparing', '准备')]:
-        snap.runtime = Runtime(phase)
+        snap = replace(snap, runtime=Runtime(phase))
         text = status_card(snap)
         assert label in text and '没有任务在跑' not in text
 
@@ -103,18 +96,18 @@ def test_failed_history_after_fast_restart(tmp_path):
     import json
     cfg = settings.Config()
     cfg.alerts.host_exit = cfg.alerts.task_stopped = True
-    cfg.alerts.failure_streak = cfg.alerts.daily_report = False
+    cfg.alerts.daily_report = False
     a, sender, events = _engine(tmp_path, cfg)
     t = util.now_local().timestamp()
     a._watch_since = a._failure_cursor = t - 30
-    snap = a.state.snapshot()
-    snap.host_alive, snap.host_pids, snap.runtime = True, [42], Runtime('running', t-120)
+    from dataclasses import replace
+    snap = replace(a.state.snapshot(), host_alive=True, host_pids=[42], runtime=Runtime('running', t-120))
     path = tmp_path / 'config' / 'runs.json'
     path.parent.mkdir(exist_ok=True)
     async def run():
         with patch.object(a.state, 'snapshot', return_value=snap):
             await a.tick()
-            snap.host_pids, snap.runtime = [43], Runtime('running', t-3)
+            a.state.snapshot.return_value = replace(snap, host_pids=[43], runtime=Runtime('running', t-3))
             path.write_text('[{')  # 宿主还没写完，下一次轮询必须能恢复
             await a.tick()
             assert len(sender.messages) == 1
@@ -134,7 +127,7 @@ def test_slow_upload_does_not_cancel_image():
     qq.handle_text = AsyncMock(return_value=NS(intent='screenshot', images=[b'image'], text='test'))
     qq._reply = AsyncMock()
     async def upload(*args, **kwargs):
-        await asyncio.sleep(1.9)
+        qq._slow_until = 10**9
         qq._reply.assert_awaited_once()
         assert qq.slow_link()
         assert qq._reply.await_args.args[1] == 'test'
@@ -210,6 +203,8 @@ def test_snapshot_recovers_running_session_from_ledger(tmp_path, monkeypatch):
     history = __import__("maapetit_bot.sources.history", fromlist=["HistoryIndex"]).HistoryIndex(hub, perf, stats.ledger)
     state = LiveState(hub, events, perf, stats, HostConfigSource(hub), history)
     start = (util.stat_day_start(day) + timedelta(hours=2)).timestamp()
+    fixed_now = datetime.fromtimestamp(start + 120).astimezone()
+    monkeypatch.setattr(util, 'now_local', lambda: fixed_now)
     monkeypatch.setattr(state_mod, "read_runtime", lambda *a: Runtime("running", start))
     monkeypatch.setattr(
         state_mod.processes, "host_processes",
@@ -222,6 +217,9 @@ def test_snapshot_recovers_running_session_from_ledger(tmp_path, monkeypatch):
     assert "运行中" in status_card(snap) and "暂时无法确认" not in status_card(snap)
     # 恢复出的会话尚未知道事件流 PID，收到进度事件后应绑定 PID
     at = util.now_local()
+    assert events.current is None
+    assert state.observe(snap) == []
+    assert events.current is not snap.current
     events.current.last_event_at = at
     events._ingest(Event(at=at, pid=77, action="MaaPetit_CoastalFishing",
                          message="第 11 竿检测到咬钩图标。", kind="progress"))

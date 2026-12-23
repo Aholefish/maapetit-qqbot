@@ -8,6 +8,7 @@ from typing import Any
 
 from .. import util
 from ..core.state import Snapshot, TASK_STATE_LABELS
+from ..core.host_status import phase_of
 from ..sources.events import Event, SessionRecord, action_label, parse_session_summary, task_category
 from ..sources.history import DayStats
 from ..sources.stats import FishingStats, quality_counts
@@ -52,8 +53,12 @@ def status_card(snap: Snapshot) -> str:
             )
         return "\n".join(lines)
 
-    if not snap.current:
-        state = snap.runtime.phase
+    state = phase_of(snap)
+    if state in ('paused', 'stopping'):
+        label = snap.current_label or '宿主任务'
+        lines.append(label + (' 已暂停' if state == 'paused' else ' 正在停止，等待宿主确认结束'))
+        return '\n'.join(lines)
+    if not snap.current or state != 'running':
         if state == 'running':
             lines.append('宿主任务运行中，暂未取得任务明细')
         elif state == 'preparing':
@@ -71,10 +76,7 @@ def status_card(snap: Snapshot) -> str:
 
     current = snap.current
     icon = _task_icon(current.action)
-    if getattr(getattr(snap, 'runtime', None), 'phase', '') == 'unknown':
-        lines.append(f'{icon} {snap.current_label} · 近期有任务记录，当前状态待确认')
-    else:
-        lines.append(f"{icon} {snap.current_label} 运行中")
+    lines.append(f"{icon} {snap.current_label} 运行中")
     lines.append("")
     elapsed = util.fmt_duration(snap.elapsed_seconds)
     if snap.limit_minutes:
@@ -181,7 +183,7 @@ def tasks_card(snap: Snapshot, labels: dict[str, str] | None = None) -> str:
     for task in snap.tasks:
         groups.setdefault(task.task_name, []).append(task)
     icons = {"running": "🟢", "done": "⚪", "failed": "❌", "idle": "⚪"}
-    priority = {"running": 0, "failed": 1, "done": 2, "idle": 3}
+    priority = {"running": 0, "paused": 0, "stopping": 0, "unknown": 0, "failed": 1, "done": 2, "idle": 3}
     rows = []
     idle_names: list[str] = []
     for items in groups.values():
@@ -388,10 +390,28 @@ def _pct(value) -> str:
     return f"{value:.1f}%" if value is not None else "—"
 
 
+def failure_reason(message: str) -> str:
+    """先解析完整现场，再限制显示长度；不把诊断对象作为失败原因。"""
+    import json
+    reason = re.sub(r'^失败现场\s*[:：]\s*', '', message.strip())
+    if reason.startswith(('{', '[')):
+        try:
+            data = json.loads(reason)
+        except (ValueError, RecursionError):
+            data = None
+        reason = ''
+        if isinstance(data, dict):
+            for key in ('reason', 'detail', 'message'):
+                value = data.get(key)
+                if isinstance(value, str) and value.strip() and not value.lstrip().startswith(('{', '[')):
+                    reason = value.strip()
+                    break
+    reason = ' '.join(reason.split()) or '宿主记录本轮执行失败，具体原因暂不可用'
+    return reason[:159] + '…' if len(reason) > 160 else reason
+
+
 def alert_stopped(event: Event, label: str, snap: Snapshot | None = None) -> str:
-    reason = event.message.strip()
-    if len(reason) > 160:
-        reason = reason[:159] + "…"
+    reason = failure_reason(event.message)
     lines = [f"⚠️ {label} 已停止", "", f"原因：{reason}"]
     if snap and snap.current is None and snap.today_minutes:
         lines.append(f"今天累计已跑 {util.fmt_duration(snap.today_minutes * 60)}")
@@ -407,15 +427,6 @@ def alert_host_exit(last_event: Event | None, session_minutes: float | None = No
     if session_minutes:
         lines.append(f"本次已跑 {util.fmt_duration(session_minutes * 60)}")
     lines.append("重新启动 MaaPetit 后会自动接上")
-    return "\n".join(lines)
-
-
-def alert_streak(label: str, count: int, last_error: str = "") -> str:
-    lines = [f"⚠️ {label} 连续失败 {count} 次", ""]
-    if last_error:
-        lines.append(f"最近 {last_error}")
-    lines.append("任务已停止，不再继续重试")
-    lines.append('发「截图」看现场，或到 MXU 检查')
     return "\n".join(lines)
 
 

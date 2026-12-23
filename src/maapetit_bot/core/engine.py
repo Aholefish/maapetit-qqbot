@@ -17,6 +17,7 @@ from .context import ContextStore, Turn
 from .router import Route, route
 from .shots import ShotService
 from .state import LiveState, RoundStats
+from .host_status import phase_of
 from ..win32.hotkey import HotkeyError, send_start_hotkey
 
 STOP_DEGRADE = 'QQ 停止未启用，请在控制台「设置 → 运行控制」开启白名单 QQ 停止并保存。'
@@ -146,14 +147,15 @@ class CommandEngine:
         pids = tuple(sorted(snap.host_pids))
         if not snap.host_alive or len(pids) != 1:
             return '宿主未运行或存在多个宿主，未发送快捷键。', ()
-        if snap.runtime.phase != 'idle':
-            if snap.runtime.phase in ('preparing', 'running'):
+        phase = phase_of(snap)
+        if phase != 'idle':
+            if phase in ('preparing', 'running', 'paused', 'stopping'):
                 return '宿主正在运行或准备任务，禁止发送快捷键。', ()
             return '无法确认宿主自动流空闲，未发送快捷键。', ()
         cfg = self.config()
         if (not local and not cfg.is_allowed(openid=conv_id)) or (not local and cfg.ui.remote_start_enabled is not True):
             return '启动权限或配置已变化，未发送快捷键。', ()
-        return '', pids
+        return '', (pids[0], getattr(snap, 'host_born', 0))
 
     async def _remote_start(self, conv_id: str, local: bool = False) -> Reply:
         if self._start_lock.locked():
@@ -177,9 +179,9 @@ class CommandEngine:
             for _ in range(10):
                 await asyncio.sleep(0.5)
                 snap = self.state.snapshot(max_age=0)
-                if tuple(sorted(snap.host_pids)) != pids:
+                if tuple(snap.host_pids) != (pids[0],) or getattr(snap, 'host_born', 0) != pids[1]:
                     break
-                if snap.runtime.phase == 'running':
+                if phase_of(snap) == 'running':
                     return Reply('已确认宿主开始任务' + (f' · {snap.current_label}' if snap.current_label else ''))
             return Reply('开始任务快捷键已发送一次，暂未确认任务启动。请检查宿主全局快捷键、当前自动流及权限，机器人不会自动重发。')
 
@@ -382,15 +384,13 @@ class CommandEngine:
             return uncertain, None
         task = snap.current
         if task is None:
-            ledger = self.history.ledger
-            raw = ledger.doc()
-            if self.events.current or raw is None or any(s.get('status') == 'running' for _, s in ledger._scan(raw)):
+            if phase_of(snap) != 'idle':
                 return uncertain, None
             return '当前没有正在运行的任务，无需停止。', None
-        if snap.runtime.phase != 'running' or not task.action or not task.started_at:
+        if phase_of(snap) != 'running' or not task.action or not task.started_at:
             return uncertain, None
         return '', (snap.host_pids[0], task.action, task.started_at, cfg.ui.remote_stop_hotkey,
-                    task.pid, snap.runtime.start, snap.runtime.ids)
+                    task.pid, snap.runtime.start, snap.runtime.ids, getattr(snap, 'host_born', 0))
 
     async def _stop(self, conv_id: str, routed: Route, local: bool = False) -> Reply:
         from .router import ALIASES
@@ -420,9 +420,10 @@ class CommandEngine:
             for _ in range(10):
                 await asyncio.sleep(0.5)
                 snap = self.state.snapshot(max_age=0)
-                if not snap.host_alive or tuple(snap.host_pids) != (target[0],):
+                if (not snap.host_alive or tuple(snap.host_pids) != (target[0],)
+                        or getattr(snap, 'host_born', 0) != target[7]):
                     break
-                if snap.runtime.phase == 'idle' and snap.runtime.finish >= target[5]:
+                if phase_of(snap) == 'idle' and snap.runtime.finish >= target[5]:
                     return Reply('已确认宿主任务已停止。')
             return Reply('停止快捷键已发送一次，暂未确认任务停止。请检查宿主全局快捷键、当前自动流及权限，机器人不会自动重发。')
 
