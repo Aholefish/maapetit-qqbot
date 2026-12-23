@@ -17,7 +17,8 @@ from test_remote_start import engine
 def test_actual_lifecycle_sequence():
     runtime_log = (Path(__file__).parent / 'fixtures' / 'runtime-lifecycle.log').read_text(encoding='utf-8')
     # fixture timestamps are deterministic; the parser receives an explicit window.
-    base = datetime.fromisoformat('2026-12-20T09:00:00+08:00')
+    # The fixture has local wall times without a UTC offset, just like client-main.log.
+    base = datetime(2026, 12, 20, 9).astimezone()
     t = base.timestamp()
     rows = []
     def phase(text, records=()):

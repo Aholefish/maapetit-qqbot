@@ -23,7 +23,8 @@ def test_event_to_alert_to_outbox(tmp_path, temp_home):
     messages = host / "debug" / "messages"
     messages.mkdir(parents=True)
     log = messages / "20261210-111.log"
-    now = datetime.fromisoformat("2026-12-20T09:30:00+08:00")
+    # client-main.log records local wall time; runs.json uses the same instant as epoch ms.
+    now = datetime.fromisoformat("2026-12-20T09:30:00+08:00").astimezone()
     start = now - timedelta(minutes=20)
     with log.open("a", encoding="utf-8") as fh:
         fh.write(

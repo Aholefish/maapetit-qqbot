@@ -350,10 +350,12 @@ def test_run_observer_start_and_completion(tmp_path, monkeypatch):
     monkeypatch.setattr(engine.state, 'snapshot', lambda **kw: snap)
     capture = AsyncMock(return_value=NS(ok=True, source='screen', jpeg=b'fresh'))
     engine.shots = NS(capture=capture)
+    first = datetime(2026, 12, 20, 9, 30).astimezone()
+    engine._monitor_started = first.timestamp() - 1
     async def run():
         nonlocal snap
         for offset in (0, 125):
-            at = datetime.now().astimezone() + timedelta(seconds=offset)
+            at = first + timedelta(seconds=offset)
             task = NS(action='MaaPetit_InlandLakeFishing', pid=22, started_at=at, last_message='开始', last_event_at=at)
             snap = replace(snap, current=task, current_label='鱼塘自动钓鱼', runtime=Runtime('running', at.timestamp()))
             await engine.observe_run(snap)

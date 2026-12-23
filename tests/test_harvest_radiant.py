@@ -151,7 +151,7 @@ def test_no_traversal(name):
 
 def test_delayed_png(tmp_path):
     cfg, engine, ev, folder = setup_alert(tmp_path)
-    file = folder/(ev.at.strftime('%Y%m%d-%H%M%S-%f')+'-7229db9b.png')
+    file = folder/(ev.at.astimezone().strftime('%Y%m%d-%H%M%S-%f')+'-7229db9b.png')
     async def run():
         task = asyncio.create_task(RadiantScreenshotLocator().locate(engine.events,ev,cfg.alerts))
         await asyncio.sleep(.05)
