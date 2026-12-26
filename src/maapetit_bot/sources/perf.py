@@ -112,7 +112,8 @@ class PerfSource:
         now = now or datetime.now().astimezone()
         start_day = util.stat_day(now) - __import__("datetime").timedelta(days=days - 1)
         start = util.stat_day_start(start_day)
-        records = [r for r in self.records() if r.ended_at >= start]
+        from .events import task_category
+        records = [r for r in self.records() if r.ended_at >= start and task_category(r.action) != 'assist']
         total = len(records)
         ok = sum(1 for r in records if r.succeeded)
         return {

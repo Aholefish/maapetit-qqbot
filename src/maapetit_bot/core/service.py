@@ -117,6 +117,7 @@ class Kernel:
         self._build_pipeline()
         self.events.seed()
         self.alerts.seed_existing_session()
+        self.engine.schedule.restore()
         self.state.snapshot(max_age=0)
         self.shots_src.latest()
         self.state.invalidate()
@@ -147,6 +148,7 @@ class Kernel:
     async def start(self) -> None:
         self.events.seed()
         self.alerts.seed_existing_session()
+        self.engine.schedule.restore()
         self._pick_port()
         self.web.prepare()
         if not self.cfg.host_path:
@@ -181,6 +183,7 @@ class Kernel:
         await self.start()
         tasks = [
             asyncio.create_task(self._poll_loop(), name="poll"),
+            asyncio.create_task(self._scheduled_stop_loop(), name="scheduled-stop"),
             asyncio.create_task(self._alert_loop(), name="alerts"),
             asyncio.create_task(self._host_gate_loop(), name="host-gate"),
             asyncio.create_task(self._housekeeping(), name="housekeeping"),
@@ -266,6 +269,24 @@ class Kernel:
                 self._write_status()
             except Exception as exc:
                 self.log.warning("事件轮询异常：%s", exc)
+            await self._sleep(1)
+
+    async def _scheduled_stop_loop(self) -> None:
+        pending_notice = None
+        while not self._stop.is_set():
+            try:
+                notice = await self.engine.tick_schedule()
+                if notice:
+                    self.log.info('预约结果：%s', notice[1])
+                    pending_notice = notice
+                if pending_notice and self.qq.status.connected and self.qq.status.mode == 'botpy':
+                    owner, text = pending_notice
+                    pending_notice = None
+                    if self.store.snapshot().is_allowed(openid=owner):
+                        if not await self.qq._active_send(owner, text, 1):
+                            self.log.warning('定时停止结果未确认送达，不重发快捷键。')
+            except Exception as exc:
+                self.log.warning("定时停止检查异常：%s", exc)
             await self._sleep(1)
 
     async def _alert_loop(self) -> None:

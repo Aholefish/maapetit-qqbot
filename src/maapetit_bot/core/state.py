@@ -159,7 +159,7 @@ class LiveState:
             # 账本优先：宿主已按会话记录 casts/catches/品质/焕彩，不再用总量相减
             ledger = getattr(self.history, "ledger", None)
             session = candidates[0] if candidates else (ledger.current_session() if ledger else None)
-            if session is not None and self._session_belongs_to(session, current):
+            if session is not None and self._session_belongs_to(session, current) and self._matches_run(session, getattr(snap, 'runtime', Runtime())):
                 if not session.issue:
                     return self._round_from_ledger(session, snap.current_label, current, ledger)
                 issue = session.issue
@@ -175,6 +175,17 @@ class LiveState:
             cooking_rounds=current.cooking_rounds if category == "cooking" else 0,
             note=current.last_message, issue=issue,
         )
+
+    @staticmethod
+    def _matches_run(session, runtime) -> bool:
+        task_id = session.meta.get('maa_task_id')
+        if task_id and runtime.ids and str(task_id) not in map(str, runtime.ids):
+            return False
+        if not runtime.entries:
+            return True  # 兼容旧版运行记录
+        aliases = {'MaaPetit_BazaarFishing', 'MaaPetit_FishingBazaarBridge'}
+        return any(entry in (session.action, 'MaaPetit_Fishing') or
+                   (session.mode == 'bazaar_bridge' and entry in aliases) for entry in runtime.entries)
 
     @staticmethod
     def _session_belongs_to(session, current) -> bool:
@@ -226,25 +237,40 @@ class LiveState:
             host_alive = bool(host_procs)
             current = self.events.current
             runtime = read_runtime(self.hub, host_procs[0], now) if len(host_procs) == 1 else Runtime()
+            if current and task_category(current.action) == 'assist':
+                if not runtime.entries and runtime.phase == 'running' and current.started_at.timestamp() >= runtime.start - 2:
+                    runtime = Runtime()  # 辅助事件不能替代正式任务入口或授权启动
+                current = None
             born = (getattr(host_procs[0], 'started_at', None) or 0) if len(host_procs) == 1 else 0
+            if runtime.assist_only:
+                current = None
             if current and (current.started_at.timestamp() < born or
                             (runtime.start and current.started_at.timestamp() < runtime.start - 2)):
                 current = None
+            if current is None and runtime.phase == 'running' and runtime.ids and not runtime.entries:
+                # 只有提交编号，没有任务入口或启动事件，无法区分辅助与正式任务。
+                runtime = Runtime()
             # D1 events are process-local and may not contain the task that was
             # already running when the bot restarted. Recover only from one
             # matching running ledger session and a confirmed live host run.
             ledger = getattr(self.history, "ledger", None)
             if (current is None and len(host_procs) == 1 and runtime.phase == 'running'
-                    and ledger is not None):
+                    and not runtime.assist_only and ledger is not None):
                 doc = ledger.doc()
                 running = ledger.running_rounds(doc) if doc is not None else []
                 eligible = [s for s in running if s.started_at and
+                            self._matches_run(s, runtime) and
                             max(born, runtime.start - 2) <= s.started_at.timestamp() <= now.timestamp() + 1 and
                             (not runtime.start or s.started_at.timestamp() <= runtime.start + 300)]
                 if len(eligible) == 1:
                     session = eligible[0]
                     current = SessionState(pid=0, action=session.action, started_at=session.started_at,
                                            last_event_at=now, last_message='从宿主运行态与账本恢复当前任务')
+            if (current is None and runtime.phase == 'running' and not runtime.assist_only
+                    and len(runtime.entries) == 1 and task_category(runtime.entries[0]) == 'fishing'
+                    and runtime.entries[0] != 'MaaPetit_Fishing'):
+                current = SessionState(action=runtime.entries[0],
+                    started_at=datetime.fromtimestamp(runtime.start, now.tzinfo), last_event_at=now)
             if current and (len(host_procs) != 1 or runtime.phase == 'preparing'
                             or (runtime.phase == 'idle' and current.started_at.timestamp() <= runtime.finish)
                             or (runtime.phase == 'unknown' and now - current.last_event_at > timedelta(minutes=STALE_SESSION_MINUTES))):
@@ -256,7 +282,8 @@ class LiveState:
             if current:
                 ledger = getattr(self.history, "ledger", None)
                 session = ledger.current_session() if ledger is not None else None
-                if session and not session.issue and self._session_belongs_to(session, current):
+                if (session and not session.issue and self._session_belongs_to(session, current)
+                        and self._matches_run(session, runtime)):
                     progress_catches = session.catches
                     progress_casts = session.casts
             limit = None
@@ -273,7 +300,7 @@ class LiveState:
                 progress_catches=progress_catches,
                 progress_casts=progress_casts,
                 stats=stats,
-                session_events=self.events.recent(3),
+                session_events=[e for e in self.events.recent(3) if task_category(e.action) != 'assist'],
                 tasks=tasks,
                 today_sessions=int(perf_today.get("sessions") or 0),
                 today_minutes=float(perf_today.get("minutes") or 0.0),

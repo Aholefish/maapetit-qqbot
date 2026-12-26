@@ -15,7 +15,7 @@ from typing import Awaitable, Callable
 from .. import util
 from ..render import cards, fishing_card
 from ..sources import EventStream, HistoryIndex, PerfSource
-from ..sources.events import Event, action_label, parse_radiant_catch
+from ..sources.events import Event, action_label, parse_radiant_catch, task_category
 from .state import LiveState
 from .host_status import phase_of
 from dataclasses import replace
@@ -179,6 +179,7 @@ class AlertEngine:
                     or self._failure_attempts.get(run.finish, 0) >= 2):
                 continue
             event = next((e for e in self.events.recent(100) if e.severity == 'critical'
+                          and task_category(e.action) != 'assist'
                           and max(run.start - 1, run.finish - 90) <= e.at.timestamp() <= run.finish + 2), None)
             at = datetime.fromtimestamp(run.finish).astimezone()
             label = self._label(event.action) if event else '自动流任务'
@@ -201,7 +202,7 @@ class AlertEngine:
     def seed_existing_session(self) -> None:
         """把机器人启动前已存在的会话设为已处理，避免重复启动通知。"""
         current = self.events.current
-        if current is None:
+        if current is None or task_category(current.action) == 'assist':
             return
         self._start_event = Event(
             at=current.started_at,
@@ -258,7 +259,7 @@ class AlertEngine:
             if self._session_seen != key:
                 await self.handle_new_events([Event(task.started_at, task.pid, task.action,
                                                     '宿主已确认运行', kind='session_start')])
-        elif phase_of(snap) == 'idle' and run.finish and run.finish >= self._monitor_started:
+        elif phase_of(snap) == 'idle' and not getattr(run, 'assist_only', False) and run.finish and run.finish >= self._monitor_started:
             summary, self._pending_summary = self._pending_summary, None
             if (summary and run.outcome == 'completed'
                     and max(getattr(snap, 'host_born', 0), run.start - 2, run.finish - 90)
@@ -294,6 +295,8 @@ class AlertEngine:
         cfg = self.config()
         deadline = time.monotonic() + 5
         for event in events:
+            if event.kind != 'radiant' and task_category(event.action) == 'assist':
+                continue
             if snapshot is not None and event.kind in ('session_start', 'session_end'):
                 # 日志先于桌面结果到达时，保留开始基准，由 observe_run 在确认后补发。
                 run = snapshot.runtime
@@ -438,8 +441,9 @@ class AlertEngine:
                     and self._generation not in self._stop_checks
                     and f'stop:{run.finish}' not in self._dedupe):
                 event = next((e for e in self.events.recent(50) if e.severity == 'critical'
+                              and task_category(e.action) != 'assist'
                               and run.start - 1 <= e.at.timestamp() <= run.finish + 2), None)
-                if event:
+                if event and not getattr(run, 'assist_only', False):
                     await self.handle_new_events([event])
         else:
             self._last_run = None
@@ -702,35 +706,35 @@ class AlertEngine:
             accepted = await self._deliver(notice, now, cutoff, detail, sender, radiant_event, stop_guard)
             return accepted
         finally:
-            self.policy.finish(notice, accepted, time.monotonic())
+            # 焕彩一经尝试就去重，不能因回执超时再次改发文字。
+            self.policy.finish(notice, accepted or radiant_event is not None, time.monotonic())
 
     async def _deliver(self, notice: Notification, now, cutoff, detail, sender, radiant_event, stop_guard):
         kind, session_key, key, text = notice.kind, notice.session, notice.key, notice.text
         images = list(notice.attachments) or None
         cfg = self.config()
         if radiant_event is not None:
-            detail = '纯文字'
+            import logging
+            detail = '纯文字：宿主截图已关闭'
             if cfg.alerts.radiant_use_host_screenshot:
                 try:
                     png = await self.radiant_locator.locate(self.events, radiant_event, cfg.alerts)
                     if png:
-                        images, detail = [png], '宿主截图'
+                        name, cast = parse_radiant_catch(radiant_event.message)
+                        images = [await asyncio.to_thread(fishing_card.render_radiant, png, name, cast, radiant_event)]
+                        detail = '焕彩纪念卡：' + self.radiant_locator.detail
                     else:
-                        detail = '纯文字：宿主截图不可用'
+                        detail = '纯文字：' + self.radiant_locator.detail
                 except Exception as exc:
-                    detail = f'纯文字：宿主截图失败 {type(exc).__name__}'
-        fallback = radiant_event is not None and not images
-        if (kind == 'stopped' or fallback) and self.shots is not None and self.config().ui.screenshot_enabled:
+                    detail = f'纯文字：宿主图片处理失败 {type(exc).__name__} {self.radiant_locator.detail}'
+            logging.getLogger('bot').info('焕彩 %s', detail)
+        if kind == 'stopped' and self.shots is not None and self.config().ui.screenshot_enabled:
             try:
                 shot = await asyncio.wait_for(self.shots.capture(fresh=True), timeout=5)
                 if shot.ok and shot.source == 'screen' and shot.jpeg and self.config().ui.screenshot_enabled:
                     images = [shot.jpeg]
-                    if fallback:
-                        detail = '全屏回退'
-                elif fallback:
-                    detail = '纯文字：全屏不可用'
             except Exception as exc:
-                detail = ('纯文字：' if fallback else '') + f'截图失败：{type(exc).__name__}'
+                detail = f'截图失败：{type(exc).__name__}'
         if stop_guard:
             check = await asyncio.to_thread(self.state.snapshot, max_age=0)
             if (not self.enabled or not self.config().alerts.task_stopped or phase_of(check) != 'idle'
@@ -752,54 +756,22 @@ class AlertEngine:
             elif radiant_event is not None and self.radiant_sender:
                 self._radiant_parts = {k: v for k, v in self._radiant_parts.items() if v[0] > cutoff}
                 _, done = self._radiant_parts.setdefault(key, (time.monotonic(), set()))
-                async def screen_after_failure():
-                    if not self.enabled or not self.shots or not self.config().ui.screenshot_enabled:
-                        return None
-                    frame = await asyncio.wait_for(self.shots.capture(fresh=True), timeout=5)
-                    if (self.enabled and self.config().ui.screenshot_enabled and frame.ok
-                            and frame.source == 'screen' and frame.jpeg):
-                        record.detail = '宿主附件失败，改用即时全屏'
-                        return frame.jpeg
-                    return None
-
-                options = {'fallback': screen_after_failure} if detail == '宿主截图' else {}
-                if detail == '全屏回退':
-                    options['screen'] = True
-                    if not self.config().ui.screenshot_enabled:
-                        images = None
-                        record.detail = '纯文字：远程截图已关闭'
-                result = await self.radiant_sender(text, images, delivered=done, radiant=True, **options)
-                record.apply(result)
-                if not record.sent and images and done:
-                    if isinstance(result, DeliveryResult) and result.text_accepted:
-                        record.sent = True  # 文字已接受，附件失败不重发祝贺。
-                    else:
-                        record.apply(await self.radiant_sender(text, None, delivered=done, radiant=True))
-                        record.api_accepted = False
+                record.apply(await self.radiant_sender(text, images, delivered=done, radiant=True))
+                if images and any(part == 'text' for _, part, _ in done):
+                    record.detail += '；媒体被拒，改发文字'
                 if record.sent:
-                    if images and any((recipient, 'image', 0) not in done
-                                      for recipient, part, _ in done if part == 'text'):
-                        record.detail = ('部分收件人附件发送失败' if any(p == 'image' for _, p, _ in done)
-                                         else '纯文字：附件发送失败')
                     self._radiant_parts.pop(key, None)
+                else:
+                    record.detail += '；投递未确认，不重复祝贺'
             elif sender is not None:
                 record.apply(await sender(text, images))
             elif self.send:
-                try:
-                    result = await self.send(text, images)
-                    record.apply(result, allow_none=True)
-                    if (kind == 'status_periodic' and images and isinstance(result, DeliveryResult)
-                            and result.text_accepted and not result.api_accepted):
-                        record.sent = True
-                        record.detail = '纯文字：附件发送失败'
-                except Exception:
-                    if not (radiant_event and images):
-                        raise
-                    record.sent = False
-                if radiant_event and images and not record.sent:
+                result = await self.send('' if radiant_event and images else text, images)
+                record.apply(result, allow_none=True)
+                if (kind == 'status_periodic' and images and isinstance(result, DeliveryResult)
+                        and result.text_accepted and not result.api_accepted):
+                    record.sent = True
                     record.detail = '纯文字：附件发送失败'
-                    record.apply(await self.send(text, None), allow_none=True)
-                    record.api_accepted = False
         except asyncio.CancelledError:
             record.status = '已取消'
             raise

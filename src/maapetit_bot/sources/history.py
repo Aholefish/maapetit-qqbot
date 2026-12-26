@@ -6,7 +6,7 @@ from datetime import date, datetime, timedelta
 
 from .. import util
 from .base import SourceHub
-from .events import FishCatch, SessionRecord, action_label
+from .events import FishCatch, SessionRecord, action_label, task_category
 from .ledger import LedgerSource
 from .perf import PerfSource
 
@@ -53,7 +53,9 @@ class ModeStat:
 
     @property
     def hit_rate(self):
-        return self.catches * 100 / self.casts if self.casts else None
+        if task_category(self.action) == 'assist':
+            return None
+        return self.catches * 100 / self.casts if self.casts and self.catches <= self.casts else None
 
     @property
     def per_hour(self):
@@ -61,7 +63,7 @@ class ModeStat:
 
     def as_dict(self):
         return dict(asdict(self), minutes=round(self.minutes, 1), per_hour=round(self.per_hour, 1),
-                    hit_rate=round(self.hit_rate, 1) if self.casts else None)
+                    hit_rate=round(self.hit_rate, 1) if self.hit_rate is not None else None)
 
 
 @dataclass
@@ -84,7 +86,7 @@ class FishingDay:
 
     @property
     def hit_rate(self):
-        return self.catches * 100 / self.casts if self.casts else None
+        return self.catches * 100 / self.casts if self.casts and self.catches <= self.casts else None
 
     @property
     def per_hour(self):
@@ -103,13 +105,13 @@ class FishingDay:
         return dict(day=self.day.isoformat(), catches=self.catches, casts=self.casts, gold=self.gold,
                     purple=self.purple, radiant=self.radiant, unidentified=self.unidentified,
                     eats=self.eats, footprints=self.footprints, minutes=round(self.minutes, 1),
-                    abnormal=self.abnormal, hit_rate=round(self.hit_rate, 1) if self.casts else None,
+                    abnormal=self.abnormal, hit_rate=round(self.hit_rate, 1) if self.hit_rate is not None else None,
                     per_hour=round(self.per_hour, 1), modes=[m.as_dict() for m in self.modes],
                     sessions=[dict(action=s.action, label=action_label(s.action),
                                    start=s.started_at.strftime('%H:%M') if s.started_at else '—',
                                    end=s.ended_at.strftime('%H:%M'), minutes=round(s.duration.total_seconds()/60, 1),
                                    casts=s.casts, catches=s.catches, abnormal=s.abnormal,
-                                   hit_rate=round(s.catches*100/s.casts, 1) if s.casts else None)
+                                   hit_rate=round(s.catches*100/s.casts, 1) if s.casts and task_category(s.action) != 'assist' else None)
                               for s in self.sessions[-10:]],
                     top_fish=[dict(name=n, count=c, rarity=r) for n, c, r in self.top_fish(10)],
                     gold_fish=[dict(name=n, count=c) for n, c in self.rare_fish('gold')],
@@ -124,6 +126,18 @@ class HistoryIndex:
 
     def invalidate(self):
         """文件签名由共享账本逐次核验，历史层不再保留跨账号缓存。"""
+
+    @staticmethod
+    def mode_catches(raw):
+        from .ledger import mode_action
+        counts = {}
+        for bucket in raw['days'].values():
+            for row in bucket['sessions']:
+                if not isinstance(row, dict) or type(row.get('catches')) is not int:
+                    continue
+                label = action_label(mode_action(str(row.get('mode') or '')))
+                counts[label] = counts.get(label, 0) + row['catches']
+        return sorted(counts.items(), key=lambda pair: -pair[1])
 
     def fishing_day(self, day=None, *, raw=None) -> FishingDay:
         target = day or util.stat_day()
@@ -214,6 +228,8 @@ class HistoryIndex:
                     item.reasons[record.reason] = item.reasons.get(record.reason, 0) + 1
             buckets[target] = item
         for record in self.perf.records():
+            if task_category(record.action) == 'assist':
+                continue
             item = buckets.get(util.stat_day(record.ended_at))
             if item:
                 item.total_sessions += 1

@@ -422,6 +422,32 @@ class QQService:
         parts, _ = chunk_text(text)
         success = True
         for openid in targets:
+            if radiant:
+                # 每位收件人只选一种形式。消息提交后超时不能断定未送达。
+                if (openid, 'unknown', 0) in done:
+                    success = False
+                    continue
+                if (openid, 'image', 0) in done or (openid, 'text', 1) in done:
+                    continue
+                done.add((openid, 'unknown', 0))
+                if images:
+                    rejected = asyncio.Event()
+                    if await self._upload_and_send(openid, images[0], radiant=True, on_rejected=rejected.set):
+                        done.remove((openid, 'unknown', 0))
+                        done.add((openid, 'image', 0))
+                        self.log.info('焕彩纪念卡已获 QQ 消息接口成功响应')
+                        continue
+                    if not rejected.is_set() or not self.config().is_allowed(openid=openid):
+                        self.log.warning('焕彩纪念卡未确认，未补发文字')
+                        success = False
+                        continue
+                    self.log.warning('焕彩纪念卡上传失败或媒体被拒，仅发送文字')
+                if await self._active_send(openid, text, 1):
+                    done.remove((openid, 'unknown', 0))
+                    done.add((openid, 'text', 1))
+                else:
+                    success = False
+                continue
             for index, part in enumerate(parts, start=1):
                 key = (openid, "text", index)
                 if key in done:
@@ -435,20 +461,7 @@ class QQService:
                     key = (openid, "image", index)
                     if key in done:
                         continue
-                    if radiant:
-                        # Text has already reached this recipient. Never resend it for a failed image.
-                        try:
-                            ok = await self._upload_and_send(openid, image, radiant=True, fallback=fallback, screen=screen)
-                            if ok:
-                                self.log.info('焕彩附件已获 QQ 消息接口成功响应')
-                        except Exception as exc:
-                            self.log.warning('焕彩附件异常：%s', type(exc).__name__)
-                            ok = False
-                        if not ok:
-                            success = False
-                            self.log.warning('焕彩文字已发送，附件未获成功确认')
-                            continue
-                    elif not await self._upload_and_send(openid, image, caption=''):
+                    if not await self._upload_and_send(openid, image, caption=''):
                         success = False
                         continue
                     done.add(key)
@@ -498,7 +511,7 @@ class QQService:
         )
 
     async def _upload_and_send(
-        self, openid: str, jpeg: bytes, caption: str = "", msg_id: str = "", msg_seq: int = 2, *, radiant=False, fallback=None, screen=False
+        self, openid: str, jpeg: bytes, caption: str = "", msg_id: str = "", msg_seq: int = 2, *, radiant=False, fallback=None, screen=False, on_rejected=None
     ) -> bool:
         def allowed(is_screen):
             return (self.status.mode == 'botpy' and self._allowed_for_active(openid)
@@ -508,7 +521,7 @@ class QQService:
             return await self._post_image(openid, data, caption, msg_id, msg_seq, lambda: allowed(is_screen))
 
         return await deliver_image(jpeg, attempt, radiant=radiant, screen=screen,
-                                   fallback=fallback, allowed=allowed, log=self.log)
+                                   fallback=fallback, allowed=allowed, log=self.log, on_rejected=on_rejected)
 
     async def _post_image(self, openid, jpeg, caption, msg_id, msg_seq, allowed) -> Attempt:
         prepared = time.monotonic()

@@ -17,6 +17,38 @@ from maapetit_bot.sources.stats import FishingStats
 from test_ledger import _write_ledger
 
 
+def test_assist_in_reports_not_task_rounds(tmp_path, monkeypatch):
+    fixed = datetime(2026, 12, 24, 12).astimezone()
+    monkeypatch.setattr(util, 'now_local', lambda: fixed)
+    path, raw, bucket, index = setup_book(tmp_path)
+    row = dict(bucket['sessions'][0], mode='assist', casts=3, catches=5, radiant_catches=0,
+               radiant_fish={}, fish={'草鱼': 5}, updated_at=fixed.isoformat())
+    bucket['sessions'].append(row)
+    bucket['summary'].update(casts=13, catches=15, sessions=2)
+    raw['totals'].update(total_catches=15, total_casts=13)
+    bucket['fish']['草鱼'] = 5
+    path.write_text(json.dumps(raw), encoding='utf8')
+    assert index.ledger.last_session().mode == 'coastal'
+    day = index.fishing_day(raw=raw)
+    assert day.catches == 15 and day.fish['草鱼']['count'] == 5
+    assert day.as_dict()['modes'][1]['hit_rate'] is None
+    assert day.as_dict()['sessions'][-1]['hit_rate'] is None
+    assert day.hit_rate is None
+    totals = index.ledger.stats(raw=raw)
+    modes = index.mode_catches(raw)
+    assert totals.catches == 15 and modes == [('海岸巡逻自动钓鱼', 10), ('常驻辅助', 5)]
+    from unittest.mock import patch
+    with patch.object(fishing_card, '_table', wraps=fishing_card._table) as table:
+        assert fishing_card.render_fishing_day(day)
+        assert table.call_args_list[0].args[-1][1][-2:] == (5, '—')
+        assert fishing_card.render_fishing_total(totals, modes=modes)
+        assert table.call_args.args[-1][1][:2] == ('常驻辅助', 5)
+    for mode in ['assist', 'future', None]:
+        row.update(status='running', mode=mode)
+        assert not list(index.ledger.running_rounds(raw))
+        assert index.ledger._session(row).action != 'MaaPetit_CoastalFishing'
+
+
 def test_long_harvest_keeps_all_rows_and_footer(monkeypatch):
     seen = {}
     original = charts.Card.text
@@ -160,7 +192,9 @@ def test_round_never_uses_totals_or_last(tmp_path, monkeypatch):
     save(path,raw)
     assert state.round_stats(0).catches == 10
     events.current.action = 'MaaPetit_Assist_Fishing'
-    assert state.round_stats(0).category == 'assist' and state.snapshot(0).progress_catches is None
+    assert task_category(events.current.action) == 'assist'
+    assert not state.round_stats(0).active and state.snapshot(0).progress_catches is None
+    assert state.snapshot(0).current is None
     events.current.action = 'MaaPetit_CoastalFishing'
     session['status'] = 'completed'
     raw['totals']['total_catches'] += 30

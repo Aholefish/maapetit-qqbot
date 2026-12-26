@@ -13,6 +13,15 @@ class Runtime:
     outcome: str = ''
     ids: tuple = ()
     paused: bool = False
+    entries: tuple[str, ...] = ()
+    assist_only: bool = False
+
+
+ASSIST_INSTANCE = 'maapetit-exploration'
+
+
+def _assist_entry(entry):
+    return entry == 'MaaPetit_Exploration' or entry.startswith('MaaPetit_Assist_')
 
 
 def parse_runtime(text, rows, born, now):
@@ -23,6 +32,7 @@ def parse_runtime(text, rows, born, now):
     ids = ()
     paused = False
     overlapping = stopping = False
+    instance, expected, entries = '', 0, []
     for line in text.splitlines():
         if not any(tag in line for tag in ('[App]', '[Task]', '[MAA]')):
             continue
@@ -34,12 +44,27 @@ def parse_runtime(text, rows, born, now):
             continue
         kind = re.search(r'\[App\] .*state-changed.*kind:\s*([\w-]+)\s*$', line)
         kind = kind[1] if kind else ''
+        # 只读顶层任务入口；pipelineOverride 中也会出现辅助动作名称。
+        launch = re.search(r'\[MAA\]\s+启动任务,\s*实例:\s*([^, ]+)\s*,\s*任务数:\s*(\d+)', line)
+        if launch:
+            instance, expected, entries = launch[1], int(launch[2]), []
+            if not start or finished or submitted:
+                start, ids, submitted, finished = stamp, (), 0, 0
+                paused = stopping = overlapping = False
+            continue
+        entry = re.search(r'\[MAA\]\s+任务\[(\d+)\]:\s*entry=([\w-]+)', line)
+        if entry and not submitted:
+            if int(entry[1]) == 0:
+                entries = []
+            entries.append(entry[2])
+            continue
         if '[App] 加载完成, 项目: MaaPetit' in line and stamp - born < 120:
             ready = stamp
         if kind in ('preparing', 'resource-loading') or ('[Task]' in line and '开始执行任务, 数量:' in line):
             # A new explicit lifecycle boundary supersedes an older run whose
             # terminal marker was lost during log rotation/truncation.
             if not start or finished or submitted:
+                instance, expected, entries = '', 0, []
                 start, ids, submitted, finished = stamp, (), 0, 0
                 paused = stopping = overlapping = False
         elif '[MAA] 任务已提交' in line or ('[Task]' in line and '任务已提交' in line):
@@ -67,14 +92,21 @@ def parse_runtime(text, rows, born, now):
             if not start or finished:
                 ready, finished, start, ids, submitted = 0, 0, 0, (), 0
         elif kind == 'run-finished':
+            instance, expected, entries = '', 0, []
             finished = stamp
             stopping = paused = False
     if overlapping:
         return Runtime()
     if start and not finished:
-        if stopping:
-            return Runtime('stopping', start, ids=ids)
-        return Runtime('running' if submitted else 'preparing', start, ids=ids, paused=paused)
+        if expected and len(entries) != expected:
+            return Runtime()
+        assist = bool(entries) and all(_assist_entry(e) for e in entries)
+        if instance and (instance == ASSIST_INSTANCE) != assist:
+            return Runtime()
+        if not entries and submitted and not ids:
+            return Runtime()
+        phase = 'stopping' if stopping else ('running' if submitted else 'preparing')
+        return Runtime(phase, start, ids=ids, paused=paused, entries=tuple(entries), assist_only=assist)
     if finished:
         if any((r.get('startedAt') or 0) / 1000 > finished + 1 for r in rows):
             return Runtime()
@@ -89,6 +121,8 @@ def parse_runtime(text, rows, born, now):
                 continue
             if ids and not row['tasks']:
                 continue
+            if row.get('instance') == ASSIST_INSTANCE:
+                return Runtime('idle', begin, end, ids=ids, assist_only=True)
             if row['outcome'] in ('completed', 'stopped', 'failed'):
                 return Runtime('idle', begin, end, row['outcome'], ids)
         return Runtime()
@@ -104,7 +138,7 @@ def failed_runs_since(hub, since, now):
         raise ValueError('invalid runs')
     result = []
     for row in rows:
-        if not isinstance(row, dict) or row.get('outcome') != 'failed':
+        if not isinstance(row, dict) or row.get('outcome') != 'failed' or row.get('instance') == ASSIST_INSTANCE:
             continue
         try:
             start, end = row['startedAt'] / 1000, row['finishedAt'] / 1000

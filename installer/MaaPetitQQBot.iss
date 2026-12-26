@@ -5,7 +5,7 @@
 #endif
 
 #ifndef AppVersion
-  #define AppVersion "1.1.2"
+  #define AppVersion "1.1.4-beta2"
 #endif
 #define AppName "MaaPetit QQ 助手"
 #define AppPublisher "MaaPetit QQBot"

@@ -17,6 +17,7 @@ from .context import ContextStore, Turn
 from .router import Route, route
 from .shots import ShotService
 from .state import LiveState, RoundStats
+from .scheduled_stop import Plan, Schedule, command as scheduled_command, deadline as scheduled_deadline, identity as scheduled_identity
 from .host_status import phase_of
 from ..win32.hotkey import HotkeyError, send_start_hotkey
 
@@ -68,6 +69,7 @@ class CommandEngine:
         self._last_start_at = 0.0
         self._stop_lock = self._start_lock  # Do not overlap opposing hotkey requests.
         self._last_stop_at = None
+        self.schedule = Schedule()
 
     async def handle(self, text: str, conv_id: str = "default") -> Reply:
         # 二次确认：/停止 后回复「确认」
@@ -76,6 +78,11 @@ class CommandEngine:
             return self._reply(
                 conv_id, Reply(STOP_DEGRADE, intent="stop", confidence=1.0), route_text="确认"
             )
+
+        scheduled = scheduled_command(text)
+        if scheduled is not None:
+            reply = await self._scheduled_command(scheduled, conv_id)
+            return self._reply(conv_id, reply, route_text=text)
 
         routed = route(text)
         self.last_routes.append(routed)
@@ -104,6 +111,10 @@ class CommandEngine:
                     reply = await self._remote_start(conv_id)
             elif routed.intent == "status":
                 reply = await self._status()
+                plan = self.schedule.pending
+                if plan and plan.owner == conv_id:
+                    reply.text += '\n' + plan.summary()
+                    reply.full_text += '\n' + plan.summary()
             elif routed.intent == "log":
                 count = int(routed.arg or 10)
                 reply = self._log(count)
@@ -224,7 +235,8 @@ class CommandEngine:
         )
         text = cards.stats_card(stats, snap, profit)
         series = self.history.fishing_series(5, raw=raw)
-        image = fishing_card.render_fishing_total(stats, series, profit=profit)
+        image = fishing_card.render_fishing_total(stats, series, profit=profit,
+                                                  modes=self.history.mode_catches(raw))
         return Reply(text, images=[image], intent="stats")
 
     def _profit(self, fish, minutes: float):
@@ -368,7 +380,69 @@ class CommandEngine:
             return Reply(cards.NOT_UNDERSTOOD if last is None else NO_CONTEXT, intent="detail")
         return Reply(last.full_text, intent="detail")
 
-    def _stop_gate(self, conv_id, local: bool = False):
+    async def _scheduled_command(self, arg, owner):
+        cfg = self.config()
+        if not cfg.is_allowed(openid=owner):
+            return Reply('定时停止仅允许白名单 QQ 私聊使用。')
+        if self._stop_lock.locked():
+            return Reply('正在执行启动或停止操作，请稍后再试。')
+        async with self._stop_lock:
+            old = self.schedule.pending
+            if old and old.owner != owner:
+                return Reply('已有其他用户的预约，仅创建者可管理。')
+            if arg == '定时':
+                return Reply(old.summary() if old else '当前没有定时停止预约。')
+            try:
+                if arg == '取消定时':
+                    if not old:
+                        return Reply('当前没有定时停止预约。')
+                    self.schedule.save()
+                    return Reply('已取消定时停止，当前任务不受影响。')
+                due = scheduled_deadline(arg, util.now_local()).timestamp()
+                error, target = self._stop_gate(owner)
+                if error:
+                    return Reply(error)
+                if not target[7] or not target[5]:
+                    return Reply('无法确认宿主或自动流开始时间，未设置预约。')
+                plan = Plan(owner, due, scheduled_identity(target), target[1])
+                summary = plan.summary()
+                self.schedule.save(plan)
+            except (ValueError, OverflowError):
+                return Reply('时间格式无效，请发送 /停止 5小时 或 /停止 01:00，未执行停止。')
+            except OSError:
+                return Reply('定时停止保存失败，未更改原预约。')
+            prefix = '已更新，原' + old.summary() + '\n新' if old else '已设置'
+            return Reply(f'{prefix}{summary}\n当前任务：{action_label(plan.action)}，仅本轮有效。发送 /取消定时 可取消。')
+
+    async def tick_schedule(self):
+        plan = self.schedule.pending
+        if not plan or self._stop_lock.locked():
+            return None
+        async with self._stop_lock:
+            if self.schedule.pending is not plan:
+                return None
+            elapsed = util.now_local().timestamp() - plan.due
+            if elapsed < 0:
+                cfg = self.config()
+                snap = self.state.snapshot()
+                if not (cfg.ui.stop_hotkey_enabled and cfg.ui.remote_stop_enabled and cfg.is_allowed(openid=plan.owner)):
+                    reason = '停止权限已关闭'
+                elif not snap.host_alive or list(snap.host_pids) != [plan.target[0]] or snap.host_born != plan.target[1]:
+                    reason = '宿主已退出或发生变化'
+                elif phase_of(snap) == 'idle' or (snap.runtime.start and snap.runtime.start != plan.target[2]):
+                    reason = '原任务已结束或更换'
+                else:
+                    return None
+                self.schedule.save()
+                return plan.owner, f'{reason}，已取消定时停止。'
+            # 先持久化消费；失败时绝不发键。持锁至停止确认，避免与手动请求竞争。
+            self.schedule.save()
+            if elapsed > 60:
+                return plan.owner, '定时停止已过期，未补发快捷键。'
+            reply = await self._execute_stop(plan.owner, plan=plan)
+            return plan.owner, '定时停止：' + reply.text
+
+    def _stop_gate(self, conv_id, local: bool = False, scheduled=False):
         cfg = self.config()
         if cfg.ui.stop_hotkey_enabled is not True:
             return '停止快捷键已关闭，请在控制台「设置 → 运行控制」启用。', None
@@ -380,6 +454,11 @@ class CommandEngine:
         if not snap.host_alive or len(snap.host_pids) != 1:
             return '宿主未运行或存在多个宿主，未发送快捷键。', None
         uncertain = '无法确认宿主任务状态，未发送快捷键。'
+        if scheduled:
+            if phase_of(snap) != 'running' or snap.runtime.phase != 'running' or not snap.runtime.start or not snap.host_born:
+                return uncertain, None
+            return '', (snap.host_pids[0], scheduled.action, snap.runtime.start, cfg.ui.remote_stop_hotkey,
+                        0, snap.runtime.start, snap.runtime.ids, getattr(snap, 'host_born', 0))
         if any(h.key == 'events' and not h.ok for h in self.hub.health()):
             return uncertain, None
         task = snap.current
@@ -403,29 +482,38 @@ class CommandEngine:
         if self._stop_lock.locked():
             return Reply('已有停止请求正在处理，未重复发送。')
         async with self._stop_lock:
-            if self._last_stop_at is not None and time.monotonic() - self._last_stop_at < 8:
-                return Reply('停止请求冷却中，请等待 8 秒后再试，未重复发送。')
-            error, target = self._stop_gate(conv_id, local=local)
-            if error:
-                return Reply(error)
-            await asyncio.sleep(0.3)
-            error, fresh = self._stop_gate(conv_id, local=local)
-            if error or fresh != target:
-                return Reply(error or '宿主、任务或快捷键发生变化，已取消停止。')
-            self._last_stop_at = time.monotonic()
-            try:
-                await asyncio.to_thread(send_start_hotkey, target[3])
-            except (HotkeyError, OSError):
-                return Reply('未确认快捷键发送成功，未自动重试。请检查快捷键与权限。')
-            for _ in range(10):
-                await asyncio.sleep(0.5)
-                snap = self.state.snapshot(max_age=0)
-                if (not snap.host_alive or tuple(snap.host_pids) != (target[0],)
-                        or getattr(snap, 'host_born', 0) != target[7]):
-                    break
-                if phase_of(snap) == 'idle' and snap.runtime.finish >= target[5]:
-                    return Reply('已确认宿主任务已停止。')
-            return Reply('停止快捷键已发送一次，暂未确认任务停止。请检查宿主全局快捷键、当前自动流及权限，机器人不会自动重发。')
+            return await self._execute_stop(conv_id, local)
+
+    async def _execute_stop(self, conv_id, local=False, plan=None):
+        if self._last_stop_at is not None and time.monotonic() - self._last_stop_at < 8:
+            return Reply('停止请求冷却中，请等待 8 秒后再试，未重复发送。')
+        error, target = self._stop_gate(conv_id, local=local, scheduled=plan)
+        if error:
+            return Reply(error)
+        if plan and scheduled_identity(target) != plan.target:
+            return Reply('原宿主、自动流或快捷键已变化，未发送快捷键。')
+        await asyncio.sleep(0.3)
+        error, fresh = self._stop_gate(conv_id, local=local, scheduled=plan)
+        if error or fresh != target:
+            return Reply(error or '宿主、任务或快捷键发生变化，已取消停止。')
+        if plan and not 0 <= util.now_local().timestamp() - plan.due <= 60:
+            return Reply('已超出执行时间，未发送快捷键。')
+        self._last_stop_at = time.monotonic()
+        try:
+            await asyncio.to_thread(send_start_hotkey, target[3])
+        except (HotkeyError, OSError):
+            return Reply('未确认快捷键发送成功，未自动重试。请检查快捷键与权限。')
+        for _ in range(10):
+            await asyncio.sleep(0.5)
+            snap = self.state.snapshot(max_age=0)
+            if (not snap.host_alive or tuple(snap.host_pids) != (target[0],)
+                    or getattr(snap, 'host_born', 0) != target[7]):
+                break
+            if phase_of(snap) == 'idle' and snap.runtime.finish >= target[5]:
+                if self.schedule.pending:
+                    self.schedule.save()
+                return Reply('已确认宿主任务已停止。')
+        return Reply('停止快捷键已发送一次，暂未确认任务停止。请检查宿主全局快捷键、当前自动流及权限，机器人不会自动重发。')
 
     # ---------------------------------------------------------- 记录上下文
     def _reply(self, conv_id: str, reply: Reply, route_text: str = "") -> Reply:

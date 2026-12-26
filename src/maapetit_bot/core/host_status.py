@@ -58,6 +58,8 @@ def determine_host_status(evidence: HostEvidence) -> HostStatus:
 
     runtime = evidence.runtime
     phase = runtime.phase
+    if getattr(runtime, 'assist_only', False):
+        return HostStatus('idle', '仅常驻辅助，自动任务空闲', ('process=single', 'assist-only'))
     if phase == 'idle' and evidence.session_start >= evidence.born and evidence.session_start > runtime.finish:
         return HostStatus('unknown', '新任务开始时间晚于宿主空闲记录', ('process=single', 'conflict=d1-newer'))
     if phase == "idle":

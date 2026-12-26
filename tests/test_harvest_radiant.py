@@ -137,10 +137,13 @@ def test_prefer_log(tmp_path):
     engine.events.ring.append(Event(ev.at,23,'','已保存焕彩截图：second.png'))
     asyncio.run(engine.handle_new_events([ev,ev]))
     engine.send.assert_awaited_once()
-    assert engine.send.call_args.args[1] == [png()]
+    text, images = engine.send.call_args.args
+    assert not text and len(images) == 1
+    card = Image.open(io.BytesIO(images[0]))
+    assert card.size == (1080, 1024) and card.getpixel((540, 588)) == (0, 0, 255)
     ev.message = ev.message.replace('247','248')
     asyncio.run(engine.handle_new_events([ev]))
-    assert engine.send.call_args.args[1] == [png('red')]
+    assert Image.open(io.BytesIO(engine.send.call_args.args[1][0])).getpixel((540, 588)) == (255, 0, 0)
     engine.shots.capture.assert_not_called()
 
 
@@ -170,13 +173,14 @@ def test_fallback(tmp_path,host,screen,fail):
     if fail:
         engine.shots.capture.side_effect = OSError()
     asyncio.run(engine.handle_new_events([ev]))
-    assert engine.send.call_args.args[1] == ([b'screen'] if screen and not fail else None)
-    assert engine.shots.capture.await_count == int(screen)
+    assert engine.send.call_args.args[1] is None
+    assert '赤魟' in engine.send.call_args.args[0]
+    engine.shots.capture.assert_not_called()
 
 
 @pytest.mark.parametrize('failure,enabled,expected', [
-    ('upload', True, 2), ('upload', False, 1), ('delivery', True, 1), ('', True, 1),
-    ('disabled_before_capture', True, 1), ('disabled_during_upload', True, 2),
+    ('upload', True, 1), ('upload', False, 1), ('delivery', True, 0), ('', True, 0),
+    ('disabled_before_capture', True, 1), ('disabled_during_upload', True, 1),
 ])
 def test_radiant_upload_fallback(tmp_path, failure, enabled, expected):
     cfg, engine, ev, folder = setup_alert(tmp_path)
@@ -206,12 +210,14 @@ def test_radiant_upload_fallback(tmp_path, failure, enabled, expected):
     qq._session = NS(closed=False, post=post)
     engine.radiant_sender = qq.broadcast
     asyncio.run(engine.handle_new_events([ev, ev]))
-    assert uploads == [png(), b'screen'][:expected]
-    assert engine.shots.capture.await_count == expected - 1
-    qq._active_send.assert_awaited_once()
-    confirmed = not failure or (failure == 'upload' and enabled)
-    assert qq.status.sent == int(confirmed)
-    assert engine.history_records[0].status == ('发送成功' if confirmed else '文字已发送，附件未确认')
+    assert len(uploads) == 1
+    assert Image.open(io.BytesIO(uploads[0])).size == (1080, 1024)
+    engine.shots.capture.assert_not_called()
+    assert qq._active_send.await_count == expected
+    if expected:
+        assert '赤魟' in qq._active_send.call_args.args[1]
+    assert qq.status.sent == int(not failure)
+    assert engine.history_records[0].status == ('发送失败' if failure == 'delivery' else '发送成功')
 
 
 def test_upload_budget_preserves_bytes():
@@ -233,7 +239,33 @@ def test_radiant_text_once():
     qq = NS(config=lambda:cfg,_openids_seen=set(),_tokens=True,status=NS(mode='botpy'),log=Mock(),
             _active_send=AsyncMock(return_value=True),_upload_and_send=AsyncMock(return_value=False))
     assert not asyncio.run(QQService.broadcast(qq,'test',[png()],radiant=True))
-    qq._active_send.assert_awaited_once()
+    qq._active_send.assert_not_awaited()
+
+
+@pytest.mark.parametrize('custom', [True, False])
+def test_radiant_directory_priority(tmp_path, custom):
+    cfg, engine, ev, old = setup_alert(tmp_path)
+    cfg.alerts.radiant_screenshot_dir = 'custom' if custom else ''
+    for folder, color in [(old, 'red'), (tmp_path/'screenshots'/'fishing', 'green'), (tmp_path/'custom', 'blue')]:
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder/'catch.png'
+        path.write_bytes(png(color))
+        os.utime(path, (ev.at.timestamp(),)*2)
+    loc = engine.radiant_locator
+    assert asyncio.run(loc.locate(engine.events, ev, cfg.alerts)) == png('blue' if custom else 'green')
+    assert 'catch.png' in loc.detail
+
+
+def test_ambiguous_radiant_only_text(tmp_path):
+    cfg, engine, ev, folder = setup_alert(tmp_path)
+    for name in ('a.png','b.png'):
+        path = folder/name
+        path.write_bytes(png())
+        os.utime(path, (ev.at.timestamp(),)*2)
+    asyncio.run(engine.handle_new_events([ev]))
+    assert engine.send.call_args.args[1] is None
+    assert '无法唯一匹配' in engine.history_records[0].detail
+    engine.shots.capture.assert_not_called()
 
 
 def test_pond_prediction_keeps_session(tmp_path):

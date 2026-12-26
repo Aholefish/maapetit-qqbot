@@ -39,6 +39,13 @@ MODE_ACTIONS = {
     "inland_lake": "MaaPetit_InlandLakeFishing",
 }
 
+
+def mode_action(mode: str) -> str:
+    if mode == 'assist':
+        return 'MaaPetit_Exploration'
+    return MODE_ACTIONS.get(mode, '其他/未知模式')
+
+
 QUALITY_RARITY = {3: "gold", 2: "purple", 0: "", 1: ""}
 
 
@@ -84,7 +91,8 @@ class LedgerSession:
 
     @property
     def action(self) -> str:
-        return MODE_ACTIONS.get(self.mode, "MaaPetit_CoastalFishing")
+        # 仅供统计分类；自动轮次由 _rounds 的正式模式白名单筛选。
+        return mode_action(self.mode)
 
     @property
     def minutes(self) -> float:
@@ -418,6 +426,8 @@ class LedgerSource:
                 if end:
                     cuts.setdefault(end, []).append(row)
         for _, row in entries:
+            if str(row.get('mode') or '') not in MODE_ACTIONS:
+                continue
             if running:
                 if row.get('status') != 'running':
                     continue
@@ -571,7 +581,7 @@ class LedgerSource:
         return LedgerSession(
             issue=issue,
             session_id=str(raw.get("session_id") or raw.get("id") or ""),
-            mode=str(raw.get("mode") or "coastal"),
+            mode=str(raw.get("mode") or ""),
             started_at=_time(raw.get("started_at")),
             ended_at=_time(raw.get("ended_at")),
             duration_secs=float(raw.get("duration_secs") or 0),

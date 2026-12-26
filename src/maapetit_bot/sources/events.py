@@ -488,7 +488,7 @@ class EventStream:
             self.dropped += 1
             last = self.ring[-1]
             last.at = event.at
-            if self.current:
+            if self.current and event.action == self.current.action and event.pid == self.current.pid:
                 self.current.last_event_at = max(self.current.last_event_at, event.at)
             return
         self.ring.append(event)
@@ -499,6 +499,8 @@ class EventStream:
             self._emit([event])
 
     def _update_session(self, event: Event) -> None:
+        if task_category(event.action) == 'assist':
+            return
         if event.kind == "session_start":
             if (self.current and self.current.action == event.action
                     and self.current.pid == event.pid and not self.current.pending_stop_at

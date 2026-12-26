@@ -64,7 +64,7 @@ def status_card(snap: Snapshot) -> str:
         elif state == 'preparing':
             lines.append('宿主正在准备任务')
         elif state == 'idle':
-            lines.append('当前没有任务在跑（宿主空闲）')
+            lines.append('当前没有任务在跑（自动任务空闲）')
         else:
             lines.append('暂时无法确认任务状态，未判定为停止')
         last = snap.session_events[0] if snap.session_events else None
@@ -154,7 +154,7 @@ def stats_card(stats: FishingStats | None, snap: Snapshot | None = None, profit=
     if stats is None:
         return "📊 钓鱼总账\n\n账本暂不可用，请稍后重试或检查数据源"
     hours = stats.hours
-    hit = stats.catches / stats.casts * 100 if stats.casts else None
+    hit = stats.catches / stats.casts * 100 if stats.casts and stats.catches <= stats.casts else None
     lines = ["📊 钓鱼总账", ""]
     if stats.account_label:
         lines.append(f"账号 {stats.account_label}")

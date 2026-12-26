@@ -26,8 +26,8 @@ def test_policy_switches_quiet_and_reservation():
     assert policy.reserve(notice, 12)
 
 
-@pytest.mark.parametrize('outcome,count', [(Attempt.FAILED, 1), (Attempt.REJECTED_MEDIA, 2)])
-def test_media_retry_only_on_rejection(outcome, count):
+@pytest.mark.parametrize('outcome,count', [(Attempt.FAILED, 1), (Attempt.REJECTED_MEDIA, 1)])
+def test_radiant_never_retries_screen(outcome, count):
     attempt = AsyncMock(return_value=outcome)
     fallback = AsyncMock(return_value=b'screen')
     assert not asyncio.run(deliver_image(b'host', attempt, radiant=True, screen=False,

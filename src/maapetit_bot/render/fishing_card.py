@@ -10,6 +10,42 @@ TIERS = [('gold', '金品质', GOLD, '#fff3d8'), ('purple', '紫品质', PURPLE,
          ('', '白品质', MUTED, '#edf3f5')]
 
 
+def render_radiant(png, name, cast, event):
+    """按云朵蓝纪念卡版式完整嵌入宿主原图，不写入磁盘。"""
+    import io
+    from PIL import Image, ImageOps
+
+    card = Card('', '', '')
+    draw, text = card.draw, card.text
+    draw.rounded_rectangle((708, 37, 1030, 89), 26, fill='white')
+    text(869, 62, action_label(event.action) if event.action else '焕彩渔获', 24, BLUE, True, 'mm', width=290)
+    text(50, 146, '恭喜主人钓到了', 34, FG, True)
+    text(46, 227, '焕彩', 74, RAINBOW, True)
+    text(224, 227, name + ' × 1', 68, FG, True, width=474)
+    if cast:
+        text(1026, 163, f'第 {cast} 竿', 27, BLUE, True, 'rm')
+    text(1026, 236, event.at.strftime('%Y.%m.%d   %H:%M:%S'), 28, MUTED, False, 'rm')
+
+    def star(x, y, r, color):
+        draw.polygon([(x+dx*r/4, y+dy*r/4) for dx, dy in
+                      ((0,-4),(1,-1),(4,0),(1,1),(0,4),(-1,1),(-4,0),(-1,-1))], fill=color)
+
+    star(373, 137, 21, '#ad8be1')
+    star(406, 153, 12, '#78b7d8')
+    star(425, 125, 8, '#eda958')
+    draw.rounded_rectangle((32, 295, 1048, 885), 28, fill='white', outline=GRID, width=2)
+    with Image.open(io.BytesIO(png), formats=['PNG']) as src:
+        photo = ImageOps.contain(src.convert('RGB'), (992, 558), Image.Resampling.LANCZOS)
+        card.im.paste(photo, (540-photo.width//2, 588-photo.height//2))
+    card.tint(45, 878, 990, 6, SHINE, 3)
+    card.tint(34, 908, 1012, 99, SHINE, 26)
+    star(83, 958, 21, RAINBOW[1])
+    text(126, 957, '小MP会继续努力哒！主人清理背包时注意不要清掉焕彩哦~', 30, FG, True, width=888)
+    out = io.BytesIO()
+    card.im.save(out, 'PNG')
+    return out.getvalue()
+
+
 def _fmt_rate(value):
     return '—' if value is None else f'{value:.1f}%'
 
@@ -30,7 +66,7 @@ def _split_fish(fish):
 
 
 def _metrics(card, stats, speed, label='时速 · 条/时'):
-    hit = stats.catches * 100 / stats.casts if stats.casts else None
+    hit = stats.catches * 100 / stats.casts if stats.casts and stats.catches <= stats.casts else None
     card.metrics([('上鱼', f'{stats.catches:,}'), ('抛竿', f'{stats.casts:,}'),
                   ('命中率', _fmt_rate(hit)), (label, speed)])
 
@@ -181,7 +217,7 @@ def render_fishing_day(day, series=None, cumulative=None, prev_day=None, title='
     for s in day.sessions[-6:]:
         start = s.started_at.strftime('%H:%M') if s.started_at else '—'
         end = s.ended_at.strftime('%H:%M') if s.ended_at else '—'
-        hit = s.catches * 100 / s.casts if s.casts else None
+        hit = s.catches * 100 / s.casts if s.casts and s.action != 'MaaPetit_Exploration' else None
         rows.append((f'{start}–{end}', action_label(s.action), f'{s.duration.total_seconds()/60:.0f}',
                      s.casts, s.catches, _fmt_rate(hit), '异常' if s.abnormal else '正常'))
     _table(card, '场次明细', f'最近 {len(rows)} 场  /  共 {len(day.sessions)} 场',
@@ -228,7 +264,7 @@ def _render_round(stats, fish_meta, profit, finished, screenshot=None):
     return card.finish()
 
 
-def render_fishing_total(stats, days=None, profit=None) -> bytes:
+def render_fishing_total(stats, days=None, profit=None, *, modes=()) -> bytes:
     first = stats.first_recorded_at
     period = f'自 {first:%Y-%m-%d} 起' if first else '全部记录'
     card = Card('钓鱼总账', f'{period}   ·   活跃 {stats.active_days} 天   ·   {stats.hours:,.1f} 小时')
@@ -236,6 +272,10 @@ def render_fishing_total(stats, days=None, profit=None) -> bytes:
     fish = {f.name: dict(count=f.count, rarity=f.rarity, radiant=f.radiant) for f in stats.fish}
     _profit(card, profit)
     _harvest(card, stats, fish)
+    note = '' if sum(count for _, count in modes) == stats.catches else '仅统计宿主保留的场次明细'
+    _table(card, '分模式表现', note, [('模式', 460), ('上鱼', 230), ('占总渔获', 270)],
+           [(name, count, _fmt_rate(count * 100 / stats.catches if stats.catches else None))
+            for name, count in modes])
     card.plot(days)
     lines = [f'共 {stats.sessions:,} 轮   ·   完成 {stats.completed_sessions:,} 轮   ·   平均 {stats.avg_per_hour:.1f} 条/时',
              f'进食 {stats.eats:,} 次   ·   断线 {stats.escaped:,} 次   ·   超时 {stats.timeouts:,} 次']

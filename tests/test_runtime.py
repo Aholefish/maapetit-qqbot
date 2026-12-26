@@ -14,6 +14,65 @@ from test_alerts import _engine, _event
 from test_remote_start import engine
 
 
+def test_assist_only_is_idle_and_cannot_confirm_start(tmp_path, monkeypatch):
+    import json
+    from maapetit_bot.core import state
+    from maapetit_bot.sources.runtime import failed_runs_since
+    from test_ledger import _write_ledger
+    now = datetime(2026, 12, 24, 8, 1).astimezone()
+    t = now.timestamp()
+    monkeypatch.setattr(util, 'now_local', lambda: now)
+    monkeypatch.setattr(state.processes, 'host_processes', lambda: [NS(pid=1, started_at=t-600)])
+    _write_ledger(tmp_path, now.date(), running=True)
+    path = tmp_path / 'config/fishing_stats/CN/1.json'
+    book = json.loads(path.read_text(encoding='utf8'))
+    row = book['days'][now.date().isoformat()]['sessions'][0]
+    row.update(mode='assist', casts=3, catches=5)
+    path.write_text(json.dumps(book), encoding='utf8')
+    prefix = '2026-12-24 07:59:55 INFO '
+    text = ''.join(prefix + line + '\n' for line in [
+        '[MAA] 启动任务, 实例: maapetit-exploration , 任务数: 1 , cwd: test',
+        '[MAA]   任务[0]: entry=MaaPetit_Exploration, pipelineOverride=[]',
+        '[App] 收到 state-changed, kind: resource-loading',
+        '[MAA] 任务已提交, taskIds: [700]',
+        '[App] 收到 state-changed, kind: task-progress'])
+    debug = tmp_path / 'debug'
+    debug.mkdir(exist_ok=True)
+    (debug / 'client-main.log').write_text(text, encoding='utf8')
+    cmd, cfg, _, send = engine(monkeypatch)
+    cfg.alerts.daily_report = False
+    cfg.alerts.periodic_enabled = cfg.alerts.no_catch = cfg.ui.remote_stop_enabled = True
+    a, sender, events = _engine(tmp_path, cfg)
+    cmd.state = a.state
+    a._monitor_started = t-200
+    snap = a.state.snapshot(0)
+    assert snap.host_status.phase == 'idle' and snap.current is None
+    assert not a.state.round_stats().active and snap.progress_catches is None
+    assert not a.state.observe(snap)
+    asyncio.run(a.observe_run(snap))
+    asyncio.run(a.tick())
+    assert not sender.messages and not a._no_catch
+    asyncio.run(cmd.handle('/停止', 'owner'))
+    send.assert_not_called()
+    reply = asyncio.run(cmd.handle('/启动', 'owner'))
+    send.assert_called_once()
+    assert '暂未确认' in reply.text
+    for kind in ['paused', 'stopping']:
+        rt = parse_runtime(text + prefix + '[App] state-changed, kind: ' + kind + '\n', [], t-600, t)
+        assert rt.assist_only
+    formal = text.replace('maapetit-exploration', 'main').replace('MaaPetit_Exploration', 'MaaPetit_CoastalFishing').replace('[700]', '[701]')
+    (debug / 'client-main.log').write_text(text + formal, encoding='utf8')
+    snap = a.state.snapshot(0)
+    assert snap.host_status.phase == 'running' and snap.current.action == 'MaaPetit_CoastalFishing'
+    assert snap.progress_catches is None and a.state.round_stats().issue
+    failed = dict(instance='maapetit-exploration', outcome='failed', startedAt=(t-65)*1000,
+                  finishedAt=t*1000, tasks=[[700, 'Failed']])
+    (tmp_path / 'config/runs.json').write_text(json.dumps([failed]))
+    assert failed_runs_since(a.state.hub, t-90, t) == []
+    end = '2026-12-24 08:01:00 DEBUG [App] state-changed, kind: run-finished\n'
+    assert not parse_runtime(text + end, [failed], t-600, t).outcome
+
+
 def test_actual_lifecycle_sequence():
     runtime_log = (Path(__file__).parent / 'fixtures' / 'runtime-lifecycle.log').read_text(encoding='utf-8')
     # fixture timestamps are deterministic; the parser receives an explicit window.
